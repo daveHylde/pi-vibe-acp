@@ -21,6 +21,8 @@ import {
 } from "./compaction.js";
 import {
   emitPromptOmissions,
+  promptOmissions,
+  toolResultImagesOmittedDisclosure,
   toolResultTruncatedDisclosure,
   unqualifiedUsageVersionDisclosure,
   vibeCompactionDisclosure,
@@ -33,14 +35,18 @@ import {
   type VibeCommandNames,
 } from "./invocations.js";
 import { isVerifiedUsageVersion } from "./usage-version.js";
+import { acpImagesFromMessages, acpImagesFromToolResult } from "./images.js";
 import { readEnvVar } from "./env.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 import {
   CLIENT_METHODS,
   readUsageMeta,
+  supportsImagePrompt,
   supportsSessionClose,
   type AcpClientCapabilities,
+  type AcpContentBlock,
   type AcpConfigOption,
+  type AcpImageContent,
   type AcpPermissionOutcome,
   type AcpPermissionRequest,
   type AcpPromptResult,
@@ -172,6 +178,8 @@ export interface VibeProviderTurnOptions {
   model: string;
   /** Model's context window in tokens, used to raise Vibe's auto_compact_threshold. */
   contextWindow?: number;
+  /** Selected model's discovered image-input capability. */
+  imageInput?: boolean;
   thinking?: string;
   mode?: string;
   permission: VibePermission;
@@ -321,6 +329,10 @@ interface WarmSession {
   cwd: string;
   closeSupported: boolean;
   authMethodCount: number;
+  /** Runtime-wide ACP image capability captured at initialize. */
+  runtimeImageInput: boolean;
+  /** Discovered native-image support by model alias, including the applied model. */
+  imageInputs: Map<string, boolean>;
   configOptions: AcpConfigOption[];
   /** Live registry command and user-skill names from `available_commands_update`. */
   commandNames?: VibeCommandNames;
@@ -1011,6 +1023,11 @@ export class VibeSessionPool {
 
     let session: WarmSession | undefined;
     let promptText: string | undefined;
+    /** Exactly the messages rendered into promptText, used for image blocks and omissions. */
+    let promptMessages: readonly Message[] = [];
+    let promptImages: AcpImageContent[] = [];
+    /** Capability of the model actually applied to this session, not just the requested one. */
+    let imageInput = false;
     let reusedSession = false;
     let createdInTurn = false;
     let deliveries: Array<{ call: ParkedCall; result: ToolResultMessage }> = [];
@@ -1126,7 +1143,8 @@ export class VibeSessionPool {
         debugLog("session.adopt", { cwd: options.cwd, sessionId: current.sessionId });
         session = current;
         promptText = renderColdPrompt(systemPrompt, options.messages);
-        promptDisclosureSlices.push(options.messages);
+        promptMessages = options.messages;
+        promptDisclosureSlices.push(promptMessages);
         selection ??= {
           reason: "adopted",
           detail: "adopted the prewarmed agent before its first prompt",
@@ -1139,7 +1157,8 @@ export class VibeSessionPool {
         promptText = instructionsChanged
           ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
           : renderDeltaPrompt(deltaMessages);
-        promptDisclosureSlices.push(deltaMessages);
+        promptMessages = deltaMessages;
+        promptDisclosureSlices.push(promptMessages);
         selection ??= instructionsChanged
           ? {
               reason: "instructions-updated",
@@ -1187,7 +1206,8 @@ export class VibeSessionPool {
         this.sessions.set(key, session);
         this.armIdleReap(key, session);
         promptText = renderColdPrompt(systemPrompt, options.messages);
-        promptDisclosureSlices.push(options.messages);
+        promptMessages = options.messages;
+        promptDisclosureSlices.push(promptMessages);
       }
     }
 
@@ -1196,8 +1216,14 @@ export class VibeSessionPool {
       promptText = restoredSync.systemPromptFingerprint !== systemPromptFingerprint
         ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
         : renderDeltaPrompt(deltaMessages);
-      promptDisclosureSlices.push(deltaMessages);
+      promptMessages = deltaMessages;
+      promptDisclosureSlices.push(promptMessages);
     }
+
+    // Remember the requested model's discovered capability for when it is
+    // applied. The prompt itself uses the capability of session.applied.model
+    // after configuration, which can confirm a different model.
+    session.imageInputs.set(options.model, options.imageInput === true);
 
     // Verify signed-in account/workspace before reusing or adopting a warm
     // worker. Mid-turn tool deliveries resume an already-running prompt and
@@ -1339,9 +1365,6 @@ export class VibeSessionPool {
     }
 
     try {
-      for (const slice of promptDisclosureSlices) {
-        emitPromptOmissions(slice, options.onDisclosure);
-      }
       if (promptText !== undefined) {
         promptText = quotePrompt(promptText, session.commandNames, options.onDisclosure);
       }
@@ -1370,13 +1393,41 @@ export class VibeSessionPool {
         }
       }
 
+      // Configuration can confirm a different model, and a parked resume does
+      // not apply configuration at all. In both cases use the model actually
+      // running in this ACP session, never merely the newly requested one.
+      const appliedModel = session.applied.model ?? options.model;
+      imageInput = session.runtimeImageInput && (session.imageInputs.get(appliedModel) ?? false);
+      if (promptText !== undefined && imageInput) {
+        promptImages = acpImagesFromMessages(promptMessages);
+      }
+      // The text render stays byte-for-byte compatible; image blocks travel beside it.
+      for (const slice of promptDisclosureSlices) {
+        emitPromptOmissions(
+          slice,
+          options.onDisclosure,
+          slice === promptMessages ? promptImages.length : 0,
+        );
+      }
+
       // Answer Vibe's parked requests from what Pi actually did before resuming,
-      // so it continues past them instead of repeating the action.
-      for (const { call, result } of deliveries) {
+      // so it continues past them instead of repeating the action. Prepare every
+      // result first: a strict disclosure must not settle half a batch and then fail.
+      const preparedDeliveries = deliveries.map(({ call, result }) => {
+        const mcp = isMcpParkedCall(call);
+        const images = mcp && imageInput ? acpImagesFromToolResult(result) : [];
+        const omitted = Math.max(0, promptOmissions([result]).images - images.length);
+        if (omitted > 0) {
+          options.onDisclosure?.(toolResultImagesOmittedDisclosure(omitted, mcp ? "mcp" : "client"));
+        }
+        return { call, result, images };
+      });
+      for (const { call, result, images } of preparedDeliveries) {
         session.parks.delete(call.id);
         if (isMcpParkedCall(call)) {
           session.bridge?.completePark(call.bridgeCallId, {
             text: toolResultText(result),
+            images,
             isError: Boolean(result.isError),
           });
         } else {
@@ -1396,7 +1447,7 @@ export class VibeSessionPool {
       }
 
       if (promptText !== undefined) {
-        this.startPrompt(session, promptText, options);
+        this.startPrompt(session, promptText, promptImages, options);
       }
       // Whatever path got here, a prompt is now pending: on a resume it was
       // dispatched by the turn before this one.
@@ -1438,7 +1489,8 @@ export class VibeSessionPool {
         // committing the sync point first would skip them for good, and waiting
         // for the next turn would leave the user's correction unanswered.
         if (options.signal?.aborted) throw new AcpAbortError("prompt");
-        emitPromptOmissions(unsent, options.onDisclosure);
+        const images = imageInput ? acpImagesFromMessages(unsent) : [];
+        emitPromptOmissions(unsent, options.onDisclosure, images.length);
         const followUp = quotePrompt(
           renderDeltaPrompt(unsent),
           session.commandNames,
@@ -1449,7 +1501,7 @@ export class VibeSessionPool {
         separateReply = true;
         session.lastUpdateAt = Date.now();
         session.lastStage = undefined;
-        this.startPrompt(session, followUp, options);
+        this.startPrompt(session, followUp, images, options);
       }
 
       if (boundary.kind === "parked") {
@@ -1608,6 +1660,7 @@ export class VibeSessionPool {
   private startPrompt(
     session: WarmSession,
     promptText: string,
+    images: readonly AcpImageContent[],
     options: VibeProviderTurnOptions,
   ): void {
     const abort = new AbortController();
@@ -1618,10 +1671,11 @@ export class VibeSessionPool {
     // an agent that only emits keepalives still is.
     const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
     const maxTimeoutMs = resolvePromptMaxTimeoutMs(timeoutMs, effectiveEnv(options));
+    const content: AcpContentBlock[] = [{ type: "text", text: promptText }, ...images];
     session.pending = {
       abort,
       settled: session.client
-        .prompt(session.sessionId, promptText, { signal: abort.signal, timeoutMs, maxTimeoutMs })
+        .prompt(session.sessionId, content, { signal: abort.signal, timeoutMs, maxTimeoutMs })
         .then(
           (result) => ({ ok: true as const, result }),
           (error: unknown) => ({ ok: false as const, error }),
@@ -2045,6 +2099,8 @@ export class VibeSessionPool {
         cwd: options.cwd,
         closeSupported,
         authMethodCount,
+        runtimeImageInput: supportsImagePrompt(init),
+        imageInputs: new Map([[options.model, options.imageInput === true]]),
         configOptions,
         commandNames: commandNamesBySession.get(sessionId),
         doctor: {
@@ -2483,7 +2539,8 @@ export function describeSessionDecision(decision: SessionDecision, now = Date.no
  *
  * System messages are excluded: Pi's system prompt reaches the agent as prompt
  * text and may be re-stated inside a warm conversation, so changing it is not a
- * change to the transcript's identity. The conversation turns are.
+ * change to the transcript's identity. The conversation turns are. Text-only
+ * messages keep their historical hash; image blocks add MIME type and payload.
  */
 function fingerprintText(text: string): string {
   return createHash("sha256").update(text).digest("hex");
@@ -2496,6 +2553,20 @@ export function fingerprintMessages(messages: readonly Message[]): string {
     hash.update(message.role);
     hash.update("\0");
     hash.update(extractMessageText(message));
+    if (message.role === "user" || message.role === "toolResult") {
+      if (typeof message.content !== "string") {
+        for (const block of message.content) {
+          if (block.type !== "image") continue;
+          // Text-only messages keep their historical fingerprint. An image adds
+          // its MIME type and payload digest, so identical text with different
+          // pixels cannot be mistaken for the already-synced transcript.
+          hash.update("\0image\0");
+          hash.update(block.mimeType);
+          hash.update("\0");
+          hash.update(createHash("sha256").update(block.data).digest("hex"));
+        }
+      }
+    }
     hash.update("\0\n");
   }
   return hash.digest("hex");

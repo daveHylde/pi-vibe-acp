@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Send images to Vibe models that accept them, from your messages and from
+  bridged tool results. They used to arrive as `[image attached]`. For a model
+  you configured yourself, set `supports_images = true`. Thanks to @andornaut.
+
 ## [0.10.2] - 2026-12-26
 
 - Read context windows from Vibe's model catalog. Pi assumed 256k for most 1M

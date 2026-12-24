@@ -79,22 +79,14 @@ export function patchConfigAutoCompactThreshold(
   // own compaction is still intercepted.
   if (root.some(({ entry }) => entry?.path[0] === "models")) return toml;
 
-  let target: { header: TomlStatement; body: TomlStatement[] } | undefined;
-  let form: "list" | "map" | undefined;
-  let inline = false;
-  statements.forEach((statement, index) => {
-    const header = statement.header;
-    if (header?.path[0] !== "models") return;
-    // Below `[[models]]`, `[models.x]` is a sub-table of that entry.
-    form ??= header.array && header.path.length === 1 ? "list" : "map";
-    const body = statements.slice(index + 1, firstHeader(statements, index + 1));
-    // The same goes for this model written as a key of a plain `[models]` table.
-    inline ||= !header.array && header.path.length === 1 && body.some(({ entry }) => entry?.path[0] === alias);
-    const matches = form === "list"
-      ? header.array && header.path.length === 1 && entryAlias(body) === alias
-      : header.path.length === 2 && header.path[1] === alias;
-    if (matches) target = { header: statement, body };
-  });
+  const { form, entries } = readModelEntries(statements);
+  // The same goes for this model written as a key of a plain `[models]` table.
+  const inline = statements.some(({ header }, index) =>
+    header?.path.length === 1 && header.path[0] === "models" && !header.array &&
+    statements.slice(index + 1, firstHeader(statements, index + 1))
+      .some(({ entry }) => entry?.path[0] === alias));
+  // Vibe uses the last entry for an alias.
+  const target = entries.filter((entry) => entry.alias === alias).at(-1);
 
   if (inline) return toml;
   if (target) {
@@ -111,6 +103,36 @@ export function patchConfigAutoCompactThreshold(
   return form === "map"
     ? `${prefix}[models.${tomlQuote(alias)}]\n${setting}`
     : `${prefix}[[models]]\nalias = ${tomlQuote(alias)}\n${setting}`;
+}
+
+interface ModelEntry {
+  alias: string;
+  header: TomlStatement;
+  body: TomlStatement[];
+}
+
+/** The models a Vibe `config.toml` configures as tables, in file order. */
+export function modelEntries(toml: string): ModelEntry[] {
+  return readModelEntries(scanToml(toml)).entries;
+}
+
+function readModelEntries(
+  statements: readonly TomlStatement[],
+): { form?: "list" | "map"; entries: ModelEntry[] } {
+  let form: "list" | "map" | undefined;
+  const entries: ModelEntry[] = [];
+  statements.forEach((statement, index) => {
+    const header = statement.header;
+    if (header?.path[0] !== "models") return;
+    // Below `[[models]]`, `[models.x]` is a sub-table of that entry.
+    form ??= header.array && header.path.length === 1 ? "list" : "map";
+    const body = statements.slice(index + 1, firstHeader(statements, index + 1));
+    const alias = form === "list"
+      ? header.array && header.path.length === 1 ? entryAlias(body) : undefined
+      : header.path.length === 2 ? header.path[1] : undefined;
+    if (alias !== undefined) entries.push({ alias, header: statement, body });
+  });
+  return { form, entries };
 }
 
 function firstHeader(statements: readonly TomlStatement[], from: number): number {
