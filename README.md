@@ -60,6 +60,10 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   prompt. Context limits come from Vibe's model catalog; for a model it does
   not list, discovery waits up to 3 seconds for Vibe to report one, then uses
   the bundled default.
+- **Images**: images you attach, and images in bridged tool results, are sent to
+  models that accept them (PNG, JPEG, GIF, WebP; up to 7.5 MiB each). Support is
+  read from Vibe's model catalog. For a model you configured yourself, set
+  `supports_images = true` in its `config.toml` entry.
 - **Warm ACP sessions**: consecutive turns in the same Pi conversation reuse
   the live `vibe-acp` session and send only the incremental delta, computing
   per-turn token deltas from Vibe's session-cumulative usage counters. A branch
@@ -373,9 +377,9 @@ happening silently. Each occurrence is recorded as a custom Pi session entry
 (`vibe-acp-disclosure`, outside the model's context) so it survives restarts,
 and a notice is shown once per Pi session and cause:
 
-- Images attached to the conversation reach Vibe only as text placeholders
-  (`[image attached]` / `[image output]`); ACP prompt text carries no image
-  content.
+- Images Vibe cannot take reach it only as text placeholders (`[image attached]`
+  / `[image output]`): the model does not accept images, the format or size is
+  unsupported, or the prompt holds more than eight, where the newest are sent.
 - Prior assistant thinking blocks are omitted when Pi replays the conversation.
 - With the MCP bridge off, Pi's `tools`, `mcp_servers`, `rules`, and `docs`
   prompt sections are dropped because Vibe cannot act on them.

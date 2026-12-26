@@ -9,8 +9,8 @@ import type {
 } from "@earendil-works/pi-ai";
 import { AcpClient, resolveCommand } from "./acp-client.js";
 import { readEnvVar } from "./env.js";
-import { readCatalogWindows } from "./model-catalog.js";
-import { supportsSessionClose, type AcpConfigOption } from "./protocol.js";
+import { readConfiguredVision, readModelCatalog } from "./model-catalog.js";
+import { supportsImagePrompt, supportsSessionClose, type AcpConfigOption } from "./protocol.js";
 import { explainTurnError } from "./vibe.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
 
@@ -54,6 +54,8 @@ export interface DiscoveredVibeModel {
   description?: string;
   thinkingLevels: readonly string[];
   contextWindow?: number;
+  /** Whether both Vibe and this model accept images. */
+  imageInput?: boolean;
 }
 
 /**
@@ -85,7 +87,7 @@ export function modelFromDiscovery(info: DiscoveredVibeModel): VibeModel {
     baseUrl: VIBE_BASE_URL,
     reasoning: thinkingLevelMap !== undefined,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-    input: ["text"],
+    input: info.imageInput === true ? ["text", "image"] : ["text"],
     // Billing belongs to Vibe's account/subscription rather than Pi's direct API meter.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: info.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
@@ -156,6 +158,7 @@ function discoveryCacheKey(options: DiscoverVibeModelsOptions): string {
 function cloneModels(models: readonly VibeModel[]): VibeModel[] {
   return models.map((model) => ({
     ...model,
+    input: [...model.input],
     ...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
   }));
 }
@@ -226,6 +229,7 @@ export async function discoverVibeModels(
     );
     closeSupported = supportsSessionClose(init);
     authMethodCount = init.authMethods?.length ?? 0;
+    const runtimeImageInput = supportsImagePrompt(init);
 
     const session = await client.newSession(options.cwd, { signal: options.signal });
     sessionId = session.sessionId;
@@ -239,7 +243,9 @@ export async function discoverVibeModels(
     const initialThinkingLevels = readThinkingLevels(initialOptions);
     // `session/new` refreshes the catalog. Ask ACP, which can take seconds per
     // model, only about models the catalog does not list.
-    const catalogWindows = readCatalogWindows(stagedHome.path);
+    const catalog = readModelCatalog(stagedHome.path);
+    const catalogWindows = catalog.windows;
+    const configuredVision = readConfiguredVision(stagedHome.path);
     const askAcp = choices.some((choice) => !catalogWindows.has(choice.value));
     const initialWindow = askAcp && initialModelId ? await readWindow(sessionId) : undefined;
     const windowsByModel = new Map<string, number>();
@@ -293,6 +299,8 @@ export async function discoverVibeModels(
           description: choice.description ?? undefined,
           thinkingLevels,
           contextWindow,
+          imageInput: runtimeImageInput &&
+            (configuredVision.get(choice.value) ?? catalog.vision.get(choice.value) ?? false),
         }),
       );
     }

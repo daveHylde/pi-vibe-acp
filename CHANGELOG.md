@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Send images to Vibe models that accept them, from your messages and from
+  bridged tool results. They used to arrive as `[image attached]`. For a model
+  you configured yourself, set `supports_images = true`. Thanks to @andornaut.
 - Keep parallel sessions signed in when Vibe stores its sign-in in a file. A
   token refreshed by one session now reaches your Vibe home and the other
   sessions within a second, instead of when that session closes, and sessions

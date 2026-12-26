@@ -407,6 +407,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       // No prompt yet: the session is created, not prompted.
       messages: [],
       model: model.id,
+      imageInput: model.input.includes("image"),
       thinking: runtime.thinking,
       mode: runtime.mode,
       permission: runtime.permission,
@@ -616,6 +617,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           isRecordedMessage: deps.isRecordedMessage,
           systemPrompt,
           model: model.id,
+          imageInput: model.input.includes("image"),
           contextWindow: model.contextWindow,
           thinking,
           mode,
