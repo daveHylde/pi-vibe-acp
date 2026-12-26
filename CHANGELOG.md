@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
 - Send images to Vibe models that accept them, from your messages and from
   bridged tool results. They used to arrive as `[image attached]`. For a model
   you configured yourself, set `supports_images = true`. Thanks to @andornaut.
