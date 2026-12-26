@@ -64,7 +64,7 @@ function bridgedRuntimeNote(
       ? ["Use the pi server's `codemode` tool to batch multiple Pi tool calls in one script when several actions are needed."]
       : []),
     bridgeOnly
-      ? "Vibe's own built-in tools are disabled in this session; every action must go through the bridged Pi tools."
+      ? "Vibe's own built-in tools are disabled in this session; every action must go through the bridged Pi tools. Your plain `bash`, `read_file` and similar tools are always denied: call the pi server's tool (for example `mcp_pi.bash`) first, and if a call is denied by policy, repeat it with the pi server's tool instead of giving up."
       : "Use Vibe's own built-in tools only as a fallback when no bridged Pi tool covers the action.",
   ];
   if (delegated && delegated.length > 0) {
