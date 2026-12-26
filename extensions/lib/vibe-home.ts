@@ -98,6 +98,12 @@ const TOKEN_FILES = ["oidc_tokens.json", "oidc_tokens.sealed.json", "mcp_oauth_t
 const OIDC_REFRESH_LOCK = ".oidc_tokens.json.refresh.lock";
 
 /**
+ * How often token files are compared without a watch event. macOS drops changes
+ * made while a watcher starts, and network file systems may send none.
+ */
+const TOKEN_POLL_MS = 1_000;
+
+/**
  * Files symlinked into the staged home without reading their contents:
  * - `.env`: API key file; stat-only symlink so credential bytes are never copied.
  * - `auth_mechanism.json`, `trusted_folders.toml`, and startup caches.
@@ -209,13 +215,16 @@ function syncTokens(
       watcher.on("error", () => watcher.close());
       watchers.push(watcher);
     } catch {
-      // Without a watcher, tokens still sync on dispose.
+      // Without a watcher, the poll below still syncs.
     }
   }
+  const poll = setInterval(syncAll, TOKEN_POLL_MS);
+  poll.unref();
   // Catches a change made between the copy and the watchers.
   syncAll();
   return {
     stop() {
+      clearInterval(poll);
       for (const watcher of watchers) watcher.close();
       syncAll();
     },

@@ -290,11 +290,12 @@ The staged directory is created `0700` in the system temp directory and holds:
   the OS keyring, so the staged copy stays signed in without a path-bound
   ciphertext. While a worker runs, its token files and those in your real Vibe
   home are kept equal: a refresh in one worker reaches your Vibe home and every
-  other worker at once, and so does a new login. Your Vibe home wins if both
+  other worker within a second, and so does a new login. Your Vibe home wins if both
   changed, and a sign-in you removed there is not restored. `config.toml`
   changes are never written back.
 - Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, the lock
-  that Vibe holds while it refreshes a sign-in (not on Windows), and the startup caches, so credential bytes are never copied.
+  that Vibe holds while it refreshes a sign-in (not on Windows), and the
+  startup caches, so credential bytes are never copied.
 - A `logs/session` link to your Vibe session logs for provider workers and
   delegation runs (probes omit it), so `session/load` across Pi restarts and
   `cache:report` still see Vibe's session history.

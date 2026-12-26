@@ -252,7 +252,7 @@ test("buildStagedVibeEnv pins isolation flags per mode and preserves caller agen
 
 async function untilEqual(file: string, expected: string): Promise<void> {
   const read = (): string | undefined => (existsSync(file) ? readFileSync(file, "utf8") : undefined);
-  for (let i = 0; i < 100 && read() !== expected; i++) await sleep(20);
+  for (let i = 0; i < 500 && read() !== expected; i++) await sleep(20);
   assert.equal(read(), expected);
 }
 
