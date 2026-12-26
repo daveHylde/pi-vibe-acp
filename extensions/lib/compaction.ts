@@ -1,5 +1,6 @@
 import { AcpError } from "./acp-client.js";
 import type { AcpSessionUpdate } from "./protocol.js";
+import { scanToml, tomlString, type TomlStatement } from "./toml.js";
 
 /**
  * Pi-first compaction helpers.
@@ -53,11 +54,13 @@ function tomlQuote(value: string): string {
 }
 
 /**
- * Patch `auto_compact_threshold` for `modelAlias` in a staged `config.toml`.
+ * Set `auto_compact_threshold` for `modelAlias` in a staged `config.toml`.
  *
- * Appends a sparse `[[models]]` override block (which Vibe merges onto its
- * built-in or user-defined model by `alias`). If the file already ends without
- * a newline, one is added first.
+ * Vibe keeps only the last `[[models]]` entry for an alias within one file, so
+ * a second entry replaces the user's: a custom model loses its `name` and
+ * `provider` and disappears. An existing entry is therefore edited in place, and
+ * a sparse one, which Vibe completes from its catalog, is added only when the
+ * file has none.
  */
 export function patchConfigAutoCompactThreshold(
   toml: string,
@@ -67,14 +70,61 @@ export function patchConfigAutoCompactThreshold(
   const alias = modelAlias.trim();
   const safeThreshold = Math.trunc(threshold);
   if (!alias || !Number.isFinite(safeThreshold) || safeThreshold <= 0) return toml;
+  const setting = `auto_compact_threshold = ${safeThreshold}\n`;
+
+  const statements = scanToml(toml);
+  const root = statements.slice(0, firstHeader(statements, 0));
+  // `models = [...]` or `models.x.name = ...`: a table cannot extend these, and
+  // adding one would make the whole file invalid. Leave the file alone; Vibe's
+  // own compaction is still intercepted.
+  if (root.some(({ entry }) => entry?.path[0] === "models")) return toml;
+
+  let target: { header: TomlStatement; body: TomlStatement[] } | undefined;
+  let form: "list" | "map" | undefined;
+  let inline = false;
+  statements.forEach((statement, index) => {
+    const header = statement.header;
+    if (header?.path[0] !== "models") return;
+    // Below `[[models]]`, `[models.x]` is a sub-table of that entry.
+    form ??= header.array && header.path.length === 1 ? "list" : "map";
+    const body = statements.slice(index + 1, firstHeader(statements, index + 1));
+    // The same goes for this model written as a key of a plain `[models]` table.
+    inline ||= !header.array && header.path.length === 1 && body.some(({ entry }) => entry?.path[0] === alias);
+    const matches = form === "list"
+      ? header.array && header.path.length === 1 && entryAlias(body) === alias
+      : header.path.length === 2 && header.path[1] === alias;
+    if (matches) target = { header: statement, body };
+  });
+
+  if (inline) return toml;
+  if (target) {
+    const { header, body } = target;
+    const existing = body.find(
+      ({ entry }) => entry?.path.length === 1 && entry.path[0] === "auto_compact_threshold",
+    );
+    if (existing) return toml.slice(0, existing.start) + setting + toml.slice(existing.end);
+    const before = toml.slice(0, header.end);
+    return before + (before.endsWith("\n") ? "" : "\n") + setting + toml.slice(header.end);
+  }
 
   const prefix = toml.length === 0 ? "" : toml.endsWith("\n") ? `${toml}\n` : `${toml}\n\n`;
-  return (
-    prefix +
-    "[[models]]\n" +
-    `alias = ${tomlQuote(alias)}\n` +
-    `auto_compact_threshold = ${safeThreshold}\n`
-  );
+  return form === "map"
+    ? `${prefix}[models.${tomlQuote(alias)}]\n${setting}`
+    : `${prefix}[[models]]\nalias = ${tomlQuote(alias)}\n${setting}`;
+}
+
+function firstHeader(statements: readonly TomlStatement[], from: number): number {
+  const index = statements.findIndex((statement, at) => at >= from && statement.header);
+  return index === -1 ? statements.length : index;
+}
+
+/** The alias Vibe files a `[[models]]` entry under: `alias`, else `name`. */
+function entryAlias(body: readonly TomlStatement[]): string | undefined {
+  const read = (key: string) => {
+    const found = body.find(({ entry }) => entry?.path.length === 1 && entry.path[0] === key);
+    return found?.entry ? tomlString(found.entry.value) : undefined;
+  };
+  return read("alias") ?? read("name");
 }
 
 /**
