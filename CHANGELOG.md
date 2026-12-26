@@ -6,6 +6,9 @@
   tool results was recorded in Pi but never sent to the model; it now goes out
   as a follow-up prompt as soon as the running request finishes, within the
   same Pi turn. Reported and first fixed by @askielboe (#44).
+- Keep models you configured in Vibe's `config.toml` working. Staging the
+  compaction threshold replaced your entry for the selected model, so a custom
+  model failed with `vibe has no model "…"` and other models lost settings.
 
 ## [0.10.0] - 2026-12-23
 

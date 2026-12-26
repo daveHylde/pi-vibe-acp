@@ -80,6 +80,71 @@ test("patchConfigAutoCompactThreshold appends a sparse [[models]] override", () 
   );
 });
 
+test("patchConfigAutoCompactThreshold edits a model the user already configured", () => {
+  const custom = [
+    'active_model = "mine"',
+    "",
+    "[[models]]",
+    'name = "wire-name" # alias = "decoy"',
+    'provider = "other"',
+    'alias = "mine"',
+    "",
+    "[[models]]",
+    'alias = "second"',
+    "",
+    "[tools.bash]",
+    'alias = "mine"',
+    "",
+  ].join("\n");
+  // One entry per alias: a second one would replace the user's.
+  assert.equal(
+    patchConfigAutoCompactThreshold(custom, "mine", 1000),
+    custom.replace("[[models]]\nname", "[[models]]\nauto_compact_threshold = 1000\nname"),
+  );
+  const patched = patchConfigAutoCompactThreshold(custom, "second", 1000);
+  assert.equal(patched, custom.replace('[[models]]\nalias', '[[models]]\nauto_compact_threshold = 1000\nalias'));
+  assert.equal(
+    patchConfigAutoCompactThreshold(patched, "second", 2000),
+    patched.replace("= 1000", "= 2000"),
+  );
+});
+
+test("patchConfigAutoCompactThreshold finds the entry whatever way it is written", () => {
+  const set = "auto_compact_threshold = 1000\n";
+  const cases: Array<[label: string, before: string, after: string]> = [
+    ["name without alias", '[[models]]\nname = "mine"\n', `[[models]]\n${set}name = "mine"\n`],
+    ["literal string", "[[ models ]]\nalias = 'mine'\n", `[[ models ]]\n${set}alias = 'mine'\n`],
+    ["CRLF", '[[models]]\r\nalias = "mine"\r\n', `[[models]]\r\n${set}alias = "mine"\r\n`],
+    [
+      "nested arrays before the alias",
+      '[[models]]\nlevels = [\n  ["a"],\n]\nalias = "mine"',
+      `[[models]]\n${set}levels = [\n  ["a"],\n]\nalias = "mine"`,
+    ],
+    [
+      "the last duplicate, which is the one Vibe uses",
+      '[[models]]\nalias = "mine"\n[[models]]\nalias = "mine"\n',
+      `[[models]]\nalias = "mine"\n[[models]]\n${set}alias = "mine"\n`,
+    ],
+    ["table form", '[models.mine]\nname = "x"\n', `[models.mine]\n${set}name = "x"\n`],
+    ["quoted table form", '[models."mine"]', `[models."mine"]\n${set}`],
+    [
+      "table form without this model",
+      '[models.other]\nname = "x"\n',
+      `[models.other]\nname = "x"\n\n[models."mine"]\n${set}`,
+    ],
+    [
+      "an entry quoted inside a multi-line string",
+      'note = """\n[[models]]\nalias = "mine"\n"""\n',
+      `note = """\n[[models]]\nalias = "mine"\n"""\n\n[[models]]\nalias = "mine"\n${set}`,
+    ],
+    ["dotted keys, which no table can extend", '[models]\nmine.name = "x"\n', '[models]\nmine.name = "x"\n'],
+    ["inline models, which no table can extend", 'models = [{ alias = "mine" }]\n', 'models = [{ alias = "mine" }]\n'],
+  ];
+  for (const [label, before, after] of cases) {
+    assert.equal(patchConfigAutoCompactThreshold(before, "mine", 1000), after, label);
+  }
+});
+
 test("stageVibeHome patches auto_compact_threshold in staged config.toml without touching source", () => {
   const source = mkdtempSync(join(tmpdir(), "pi-vibe-compact-src-"));
   try {
