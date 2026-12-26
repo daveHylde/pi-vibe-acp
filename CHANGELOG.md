@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Read context windows from Vibe's model catalog. Pi assumed 256k for most 1M
+  models and compacted far too early. Models outside the catalog get 3 seconds
+  to report a limit. Thanks to @andornaut and @ldvc.
+- Tell the model how to call Pi's bridged tools and not to try Vibe's own,
+  which are refused in bridge-only mode. Thanks to @andornaut.
+- Open only HTTPS sign-in links, and on Windows without `cmd`, which misread
+  `&` in a URL. Thanks to @andornaut.
+- Recognise the usage format of Vibe `3.2.8` and `3.2.9`, so strict mode accepts
+  them. Thanks to @ldvc.
+
 ## [0.10.1] - 2026-12-26
 
 - Deliver messages typed while Vibe is working. A message that arrived with

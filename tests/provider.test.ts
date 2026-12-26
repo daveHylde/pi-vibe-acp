@@ -209,6 +209,39 @@ for (const [behavior, secondaryWindow] of [
   }));
 }
 
+test("discoverVibeModels prefers the catalog's window over the threshold ACP reports", withTempDir(async (dir) => {
+  const home = join(dir, "vibe-home");
+  mkdirSync(home);
+  writeFileSync(join(home, "model_catalog_cache.json"), JSON.stringify({
+    account: { payload: { models: [{ id: "fake-one", max_context_length: 1_048_576 }] } },
+  }));
+  const models = await discoverVibeModels({
+    cwd: dir,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "discovery-window"],
+    env: { ...process.env, VIBE_HOME: home },
+  });
+  assert.deepEqual(models.map(({ id, contextWindow }) => [id, contextWindow]), [
+    ["fake-one", 1_048_576],
+    ["fake-two", 202_144],
+  ]);
+}));
+
+test("discoverVibeModels waits for a context window that arrives after 250ms", withTempDir(async (dir) => {
+  const reportPath = join(dir, "report.json");
+  const models = await discoverVibeModels({
+    cwd: dir,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--behavior", "discovery-window", "--window-delay", "250", "--report", reportPath],
+  });
+  assert.deepEqual(models.map(({ id, contextWindow }) => [id, contextWindow]), [
+    ["fake-one", 400_000],
+    ["fake-two", 202_144],
+  ]);
+  const report = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.deepEqual(report.prompts, []);
+}));
+
 test("refreshVibeModelsInRegistry forces a fresh Vibe-only refresh and reports its models", async () => {
   const calls: Array<ModelsRefreshOptions | undefined> = [];
   const registry = {

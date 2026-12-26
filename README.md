@@ -57,7 +57,9 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
 
 - **Live model discovery**: models, supported thinking levels, and reported
   context limits are queried directly from `vibe-acp`, without sending a model
-  prompt. When a limit isn't reported, Pi uses the bundled model default.
+  prompt. Context limits come from Vibe's model catalog; for a model it does
+  not list, discovery waits up to 3 seconds for Vibe to report one, then uses
+  the bundled default.
 - **Warm ACP sessions**: consecutive turns in the same Pi conversation reuse
   the live `vibe-acp` session and send only the incremental delta, computing
   per-turn token deltas from Vibe's session-cumulative usage counters. A branch
@@ -342,13 +344,12 @@ their hit percentage, and use the dashboard as the billing record. See
 [docs/cache.md](docs/cache.md) for measuring prompt-cache hit rates with
 `npm run cache:report`.
 
-**Usage format is verified per Vibe version**: `3.1.5` echoes
-session-cumulative totals in the prompt result, while `3.2.0`, `3.2.1`,
-`3.2.4`, and `3.2.7` report per-turn deltas
-(mistralai/mistral-vibe#1447). Counters are reconciled by shape, so an
-unverified version still reports correctly when it matches either shape; it is
-recorded as a log-only disclosure and flagged in `/vibe` and `vibe` tool
-results as unverified.
+`3.1.5` echoes session-cumulative totals in the prompt result. Versions `3.2.0`,
+`3.2.1`, `3.2.4`, `3.2.7`, `3.2.8`, and `3.2.9` report per-turn deltas
+(mistralai/mistral-vibe#1447). The extension reconciles counters by shape. A
+version outside this list still reports correctly when it matches either shape.
+The extension records a log-only disclosure and flags that version as unverified
+in `/vibe` and `vibe` tool results.
 
 Older saved sessions can still show the inflated count until the next successful
 Vibe reply. If you're resuming one and want to avoid a compaction based on the
