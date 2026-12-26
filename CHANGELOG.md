@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-26
+
 - Deliver messages typed while Vibe is working. A message that arrived with
   tool results was recorded in Pi but never sent to the model; it now goes out
   as a follow-up prompt as soon as the running request finishes, within the
