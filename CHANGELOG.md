@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-26
+
 - Read context windows from Vibe's model catalog. Pi assumed 256k for most 1M
   models and compacted far too early. Models outside the catalog get 3 seconds
   to report a limit. Thanks to @andornaut and @ldvc.
