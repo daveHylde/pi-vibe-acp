@@ -92,6 +92,8 @@ export interface CreateVibeProviderOptions {
   getCwd: () => string;
   /** Pi session id fallback for callers that do not pass one in stream options. */
   getSessionId?: () => string | undefined;
+  /** Whether Pi recorded a message, as opposed to an extension adding it to one request. */
+  isRecordedMessage?: (message: Message) => boolean;
   /**
    * Pi's live tool names, for describing a prewarm's capabilities the same way
    * the first turn will. Without it a bridged turn cannot adopt the prewarm.
@@ -611,6 +613,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           cwd: deps.getCwd(),
           sessionId,
           messages: context.messages,
+          isRecordedMessage: deps.isRecordedMessage,
           systemPrompt,
           model: model.id,
           contextWindow: model.contextWindow,

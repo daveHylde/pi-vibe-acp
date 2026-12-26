@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Deliver messages typed while Vibe is working. A message that arrived with
+  tool results was recorded in Pi but never sent to the model; it now goes out
+  as a follow-up prompt as soon as the running request finishes, within the
+  same Pi turn. Reported and first fixed by @askielboe (#44).
+
 ## [0.10.0] - 2026-12-23
 
 - Make bridge-only the default for provider turns: Vibe's native tools are

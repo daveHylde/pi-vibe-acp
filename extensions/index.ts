@@ -113,11 +113,16 @@ export default function (pi: ExtensionAPI) {
   let activeSessionId: string | undefined;
   let activeUi: ExtensionUIContext | undefined;
   let activeHasUI = false;
+  // Timestamps of the user-role messages Pi recorded during the current run.
+  // Pi keeps the timestamp when it converts a message for the model, so this
+  // tells real steering from notes an extension adds to a single request.
+  const recordedMessages = new Set<number>();
 
   const providerDeps: CreateVibeProviderOptions = {
     pool,
     getCwd: () => activeCwd,
     getSessionId: () => activeSessionId,
+    isRecordedMessage: (message) => recordedMessages.has(message.timestamp),
     // Pi's live tool set, so a prewarm can advertise the capabilities the first
     // turn will negotiate and be adopted instead of replaced.
     getActiveToolNames: () => new Set(pi.getActiveTools?.() ?? []),
@@ -207,6 +212,15 @@ export default function (pi: ExtensionAPI) {
       return;
     }
   };
+
+  pi.on("agent_start", () => {
+    recordedMessages.clear();
+  });
+
+  pi.on("message_end", (event) => {
+    const { role, timestamp } = event.message;
+    if (role === "user" || role === "custom") recordedMessages.add(timestamp);
+  });
 
   pi.on("session_start", async (event, ctx) => {
     activeCwd = ctx.cwd;

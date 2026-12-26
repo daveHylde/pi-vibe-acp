@@ -470,6 +470,8 @@ interface ExtensionHarness {
   tree: (nextSessionId?: string) => Promise<void>;
   command: (args: string) => Promise<void>;
   shutdown: () => Promise<void>;
+  /** Fire one of Pi's agent events at the extension. */
+  emit: (event: { type: string; message?: unknown }) => Promise<void>;
   notifications: string[];
 }
 
@@ -566,6 +568,11 @@ async function startExtension(
         },
       });
     },
+    async emit(event) {
+      const hook = hooks.get(event.type);
+      assert.ok(hook, `the extension does not listen to ${event.type}`);
+      await hook(event, ctx);
+    },
     async shutdown() {
       await hooks.get("session_shutdown")?.({}, ctx);
     },
@@ -583,6 +590,54 @@ async function withBin<T>(bin: string, fn: () => Promise<T>): Promise<T> {
     else process.env.VIBE_ACP_BIN = previous;
   }
 }
+
+test(
+  "steering Pi recorded reaches Vibe mid-run; notes added to one request do not",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const reportPath = join(dir, "report.json");
+    const shim = writeAgentShim(dir, "--behavior", "client-tools-once", "--report", reportPath);
+    await withBin(shim, async () => {
+      const app = await startExtension(dir);
+      await app.useBinary(shim, { PI_VIBE_ACP_CLIENT_TOOLS: "1" });
+      try {
+        const system = {
+          role: "system",
+          content: "Stay brief.",
+          timestamp: 1,
+          toolsAdded: [{ name: "write", description: "Write", parameters: { type: "object", properties: {} } }],
+        } as unknown as Message;
+        const opening: Message = { role: "user", content: "do it", timestamp: 2 };
+        await app.emit({ type: "agent_start" });
+        await app.emit({ type: "message_end", message: opening });
+        const parked = await app.stream([system, opening]);
+        assert.ok(parked.type === "done" && parked.reason === "toolUse", JSON.stringify(parked));
+        const call = parked.message.content.find((block) => block.type === "toolCall");
+        assert.ok(call?.type === "toolCall");
+
+        const result: Message = {
+          role: "toolResult",
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: "text", text: "Wrote note.txt" }],
+          isError: false,
+          timestamp: 3,
+        };
+        const typed: Message = { role: "user", content: "typed steering", timestamp: 4 };
+        const custom: Message = { role: "user", content: "extension steering", timestamp: 5 };
+        const note: Message = { role: "user", content: "<working-notes>", timestamp: 6 };
+        await app.emit({ type: "message_end", message: typed });
+        await app.emit({ type: "message_end", message: { ...custom, role: "custom", customType: "x" } });
+        const done = await app.stream([system, opening, parked.message, result, typed, custom, note]);
+        assert.equal(done.type, "done");
+      } finally {
+        await app.shutdown();
+      }
+      const { prompts } = JSON.parse(readFileSync(reportPath, "utf8")) as { prompts: string[] };
+      assert.deepEqual(prompts.slice(1), ["User:\ntyped steering\n\nUser:\nextension steering"]);
+    });
+  }),
+);
 
 test(
   "branch navigation keeps the warm worker instead of rebuilding it",
