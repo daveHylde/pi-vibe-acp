@@ -309,9 +309,12 @@ export async function runVibeLogin(options: RunVibeLoginOptions): Promise<VibeLo
       if (!delegated?.attemptId || !delegated.signInUrl) {
         throw new VibeAcpError("Vibe did not return a delegated browser sign-in URL.");
       }
+      if (!isHttpsUrl(delegated.signInUrl)) {
+        throw new VibeAcpError("Vibe returned a sign-in URL that is not HTTPS; refusing to open it.");
+      }
       signInUrl = delegated.signInUrl;
       await options.onSignInUrl?.({
-        signInUrl: delegated.signInUrl,
+        signInUrl,
         attemptId: delegated.attemptId,
         expiresAt: delegated.expiresAt,
       });
@@ -366,11 +369,17 @@ function readDelegatedMeta(
   };
 }
 
-/** Best-effort open of a sign-in URL in the system browser; never throws. */
+function isHttpsUrl(url: string): boolean {
+  return URL.canParse(url) && new URL(url).protocol === "https:";
+}
+
+/** Best-effort open of an HTTPS sign-in URL in the system browser; never throws. */
 export function openUrlInBrowser(
   url: string,
   opener: { command: string; args: string[] } = browserOpener(url),
 ): Promise<boolean> {
+  // The URL comes from the agent: another scheme could launch a local program.
+  if (!isHttpsUrl(url)) return Promise.resolve(false);
   return new Promise((resolve) => {
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
@@ -401,6 +410,7 @@ export function openUrlInBrowser(
 
 function browserOpener(url: string): { command: string; args: string[] } {
   if (process.platform === "darwin") return { command: "open", args: [url] };
-  if (process.platform === "win32") return { command: "cmd", args: ["/c", "start", "", url] };
+  // Not `cmd /c start`: cmd would read an `&` in the URL as a command separator.
+  if (process.platform === "win32") return { command: "rundll32", args: ["url.dll,FileProtocolHandler", url] };
   return { command: "xdg-open", args: [url] };
 }

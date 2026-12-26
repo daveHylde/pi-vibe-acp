@@ -429,6 +429,13 @@ test("transient attestation failures keep the last known account scope", withTem
   }
 }));
 
+test("openUrlInBrowser refuses anything but HTTPS", async () => {
+  const opener = { command: process.execPath, args: ["-e", ""] };
+  for (const url of ["http://example.com", "file:///etc/passwd", "javascript:alert(1)", "calc.exe", ""]) {
+    assert.equal(await openUrlInBrowser(url, opener), false, url);
+  }
+});
+
 test("openUrlInBrowser reports spawn success and missing openers", withTempDir(async (dir) => {
   assert.equal(
     await openUrlInBrowser("https://example.com", { command: process.execPath, args: ["-e", ""] }),
