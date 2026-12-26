@@ -57,9 +57,9 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
 
 - **Live model discovery**: models, supported thinking levels, and reported
   context limits are queried directly from `vibe-acp`, without sending a model
-  prompt. Model discovery waits up to 3 seconds per model for a late
-  context-window update. When a limit isn't reported, Pi uses the bundled model
-  default.
+  prompt. Context limits come from Vibe's model catalog; for a model it does
+  not list, discovery waits up to 3 seconds for Vibe to report one, then uses
+  the bundled default.
 - **Warm ACP sessions**: consecutive turns in the same Pi conversation reuse
   the live `vibe-acp` session and send only the incremental delta, computing
   per-turn token deltas from Vibe's session-cumulative usage counters. A branch
@@ -345,7 +345,7 @@ their hit percentage, and use the dashboard as the billing record. See
 `npm run cache:report`.
 
 `3.1.5` echoes session-cumulative totals in the prompt result. Versions `3.2.0`,
-`3.2.1`, `3.2.4`, `3.2.7`, and `3.2.8` report per-turn deltas
+`3.2.1`, `3.2.4`, `3.2.7`, `3.2.8`, and `3.2.9` report per-turn deltas
 (mistralai/mistral-vibe#1447). The extension reconciles counters by shape. A
 version outside this list still reports correctly when it matches either shape.
 The extension records a log-only disclosure and flags that version as unverified

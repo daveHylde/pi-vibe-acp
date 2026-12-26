@@ -9,6 +9,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { AcpClient, resolveCommand } from "./acp-client.js";
 import { readEnvVar } from "./env.js";
+import { readCatalogWindows } from "./model-catalog.js";
 import { supportsSessionClose, type AcpConfigOption } from "./protocol.js";
 import { explainTurnError } from "./vibe.js";
 import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
@@ -236,7 +237,11 @@ export async function discoverVibeModels(
 
     initialModelId = readSelectedModel(initialOptions);
     const initialThinkingLevels = readThinkingLevels(initialOptions);
-    const initialWindow = initialModelId ? await readWindow(sessionId) : undefined;
+    // `session/new` refreshes the catalog. Ask ACP, which can take seconds per
+    // model, only about models the catalog does not list.
+    const catalogWindows = readCatalogWindows(stagedHome.path);
+    const askAcp = choices.some((choice) => !catalogWindows.has(choice.value));
+    const initialWindow = askAcp && initialModelId ? await readWindow(sessionId) : undefined;
     const windowsByModel = new Map<string, number>();
     if (initialModelId && initialWindow) windowsByModel.set(initialModelId, initialWindow);
 
@@ -255,7 +260,8 @@ export async function discoverVibeModels(
       // A model switch changes Vibe's default but does not send a reliably
       // attributable usage update. A new session has its own ID and reports
       // both the effective model (sometimes an alias) and its capacity.
-      let contextWindow = appliedModel ? windowsByModel.get(appliedModel) : undefined;
+      let contextWindow = catalogWindows.get(choice.value) ??
+        (appliedModel ? windowsByModel.get(appliedModel) : undefined);
       if (initialWindow && appliedModel && contextWindow === undefined) {
         let probeId: string | undefined;
         try {
