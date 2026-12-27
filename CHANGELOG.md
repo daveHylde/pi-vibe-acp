@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-27
+
 - Restore a staged token file Vibe cleared after a rejected refresh, sync token
   files again before every turn, and share the sealed OIDC and token-store
   locks so parallel sessions are less likely to sign each other out.
