@@ -294,6 +294,43 @@ test("a login at the source reaches a staged home that lost or never had its sig
   }
 });
 
+test("sync restores a staged token file that Vibe cleared while the source still has one", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-token-restore-"));
+  const original = join(source, "oidc_tokens.json");
+  try {
+    writeFileSync(original, "r1");
+    const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
+    try {
+      // Vibe deletes its staged token file when the IdP rejects a refresh.
+      rmSync(join(staged.path, "oidc_tokens.json"));
+      staged.sync();
+      assert.equal(readFileSync(join(staged.path, "oidc_tokens.json"), "utf8"), "r1");
+    } finally {
+      staged.dispose();
+    }
+    assert.equal(readFileSync(original, "utf8"), "r1");
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("sync pulls a source refresh without waiting for the watcher or poll", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-token-pull-"));
+  try {
+    writeFileSync(join(source, "oidc_tokens.json"), "r1");
+    const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
+    try {
+      writeFileSync(join(source, "oidc_tokens.json"), "r2");
+      staged.sync();
+      assert.equal(readFileSync(join(staged.path, "oidc_tokens.json"), "utf8"), "r2");
+    } finally {
+      staged.dispose();
+    }
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
 test("a staged home neither restores a sign-in removed at the source nor removes the source's", () => {
   const source = mkdtempSync(join(tmpdir(), "pi-vibe-token-logout-"));
   const original = join(source, "oidc_tokens.json");
@@ -315,15 +352,27 @@ test("a staged home neither restores a sign-in removed at the source nor removes
   }
 });
 
-test("staged homes share the source's OIDC refresh lock", { skip: process.platform === "win32" }, () => {
+test("staged homes share the source's token-store locks", { skip: process.platform === "win32" }, () => {
   const source = mkdtempSync(join(tmpdir(), "pi-vibe-refresh-lock-"));
-  const name = ".oidc_tokens.json.refresh.lock";
+  const names = [
+    ".oidc_tokens.json.refresh.lock",
+    ".oidc_tokens.sealed.json.refresh.lock",
+    ".oidc_tokens.json.lock",
+    ".oidc_tokens.sealed.json.lock",
+  ];
   const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
   try {
-    assert.equal(realpathSync(join(staged.path, name)), realpathSync(join(source, name)));
+    for (const name of names) {
+      // Symlinks on POSIX; hard links or symlinks on Windows where available.
+      const stagedLock = join(staged.path, name);
+      assert.equal(existsSync(stagedLock), true, `${name} was not staged`);
+      assert.equal(realpathSync(stagedLock), realpathSync(join(source, name)));
+    }
   } finally {
     staged.dispose();
-    assert.equal(existsSync(join(source, name)), true);
+    for (const name of names) {
+      assert.equal(existsSync(join(source, name)), true);
+    }
     rmSync(source, { recursive: true, force: true });
   }
 });

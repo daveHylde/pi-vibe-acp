@@ -1225,6 +1225,10 @@ export class VibeSessionPool {
     // after configuration, which can confirm a different model.
     session.imageInputs.set(options.model, options.imageInput === true);
 
+    // Pick up a token another worker refreshed while this one was idle before
+    // Vibe checks its cached sign-in state or reloads tokens for the prompt.
+    session.stagedHome.sync();
+
     // Verify signed-in account/workspace before reusing or adopting a warm
     // worker. Mid-turn tool deliveries resume an already-running prompt and
     // newly created sessions were just attested in `createSession`.
@@ -1672,6 +1676,9 @@ export class VibeSessionPool {
     const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
     const maxTimeoutMs = resolvePromptMaxTimeoutMs(timeoutMs, effectiveEnv(options));
     const content: AcpContentBlock[] = [{ type: "text", text: promptText }, ...images];
+    // A config change or another turn may have taken long enough for the source
+    // token to move; sync immediately before Vibe can refresh on this prompt.
+    session.stagedHome.sync();
     session.pending = {
       abort,
       settled: session.client

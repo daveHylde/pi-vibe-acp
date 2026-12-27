@@ -2,6 +2,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -34,6 +35,12 @@ export interface StagedVibeHome {
   readonly path: string;
   /** Resolved source Vibe home that this staged directory mirrored. */
   readonly sourceHome: string;
+  /**
+   * Sync token files now instead of waiting for a watcher event or the poll.
+   * Call before a turn so a refresh another worker made while this one was idle
+   * is in its staged home before Vibe reloads tokens.
+   */
+  sync(): void;
   /** Remove the staged directory without touching any symlinked source files. */
   dispose(): void;
 }
@@ -92,10 +99,16 @@ const COPIED_FILES = [
 const TOKEN_FILES = ["oidc_tokens.json", "oidc_tokens.sealed.json", "mcp_oauth_tokens.json"] as const;
 
 /**
- * Vibe's lock around an OIDC refresh with the file store. Vibe places it beside the token file and opens it through
- * symlinks, so linking it makes all homes refresh one at a time.
+ * Vibe's locks beside the token files. Vibe opens them through symlinks, so
+ * linking them makes all homes refresh and mutate the store one at a time.
+ * The sealed names cover Windows' keyring-key-plus-sealed-file store.
  */
-const OIDC_REFRESH_LOCK = ".oidc_tokens.json.refresh.lock";
+const SHARED_LOCKS = [
+  ".oidc_tokens.json.refresh.lock",
+  ".oidc_tokens.sealed.json.refresh.lock",
+  ".oidc_tokens.json.lock",
+  ".oidc_tokens.sealed.json.lock",
+] as const;
 
 /**
  * How often token files are compared without a watch event. macOS drops changes
@@ -166,14 +179,28 @@ function replacePrivateFile(target: string, content: Buffer): void {
   }
 }
 
-function linkRefreshLock(sourceHome: string, stagedPath: string): void {
-  if (process.platform === "win32") return;
-  try {
-    const lock = join(sourceHome, OIDC_REFRESH_LOCK);
-    writeFileSync(lock, "", { flag: "a", mode: 0o600 });
-    symlinkSync(lock, join(stagedPath, OIDC_REFRESH_LOCK));
-  } catch {
-    // Best-effort: without the shared lock, Vibe still reloads a token that another home refreshed.
+function linkSharedLocks(sourceHome: string, stagedPath: string): void {
+  for (const name of SHARED_LOCKS) {
+    try {
+      const sourceLock = join(sourceHome, name);
+      writeFileSync(sourceLock, "", { flag: "a", mode: 0o600 });
+      tryChmod(sourceLock, 0o600);
+      const stagedLock = join(stagedPath, name);
+      // POSIX symlinks work across filesystems. Windows usually needs a hard
+      // link (same volume) or Developer Mode for symlinks; try both.
+      try {
+        if (process.platform === "win32") linkSync(sourceLock, stagedLock);
+        else symlinkSync(sourceLock, stagedLock);
+      } catch {
+        try {
+          symlinkSync(sourceLock, stagedLock);
+        } catch {
+          linkSync(sourceLock, stagedLock);
+        }
+      }
+    } catch {
+      // Best-effort: without the shared lock, Vibe still reloads a token that another home refreshed.
+    }
   }
 }
 
@@ -182,21 +209,39 @@ function syncTokens(
   sourceHome: string,
   stagedPath: string,
   synced: Map<string, Buffer>,
-): { stop(): void } {
+): { sync(): void; stop(): void } {
   const sync = (name: string): void => {
     try {
       const sourceFile = join(sourceHome, name);
+      const stagedFile = join(stagedPath, name);
       const source = readIfFile(sourceFile);
       if (!source) return;
       const last = synced.get(name);
-      const stagedFile = join(stagedPath, name);
       if (!last || !source.equals(last)) {
-        replacePrivateFile(stagedFile, source);
+        // A new login or another worker's refresh reached the source first.
+        const staged = readIfFile(stagedFile);
+        if (!staged || !staged.equals(source)) replacePrivateFile(stagedFile, source);
         synced.set(name, source);
         return;
       }
       const staged = readIfFile(stagedFile);
-      if (!staged || staged.equals(last)) return;
+      if (!staged) {
+        // Vibe clears a token file when a refresh is rejected. Restore the
+        // source copy so a new worker (or a later reload) is not stranded.
+        replacePrivateFile(stagedFile, source);
+        return;
+      }
+      if (staged.equals(last)) return;
+      // This staged home refreshed. Re-read the source before writing back so a
+      // concurrent refresh in another home is not clobbered.
+      const currentSource = readIfFile(sourceFile);
+      if (!currentSource || !currentSource.equals(last)) {
+        if (currentSource) {
+          replacePrivateFile(stagedFile, currentSource);
+          synced.set(name, currentSource);
+        }
+        return;
+      }
       replacePrivateFile(sourceFile, staged);
       synced.set(name, staged);
     } catch {
@@ -223,6 +268,7 @@ function syncTokens(
   // Catches a change made between the copy and the watchers.
   syncAll();
   return {
+    sync: syncAll,
     stop() {
       clearInterval(poll);
       for (const watcher of watchers) watcher.close();
@@ -255,7 +301,7 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
         if ((TOKEN_FILES as readonly string[]).includes(name)) syncedTokens.set(name, readFileSync(dst));
       }
 
-      linkRefreshLock(sourceHome, stagedPath);
+      linkSharedLocks(sourceHome, stagedPath);
 
       for (const name of SYMLINKED_FILES) {
         const src = join(sourceHome, name);
@@ -309,6 +355,7 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
   return {
     path: stagedPath,
     sourceHome,
+    sync: tokens.sync,
     dispose() {
       if (disposed) return;
       disposed = true;

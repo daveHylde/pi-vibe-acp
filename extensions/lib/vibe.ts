@@ -292,6 +292,7 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
       ? setInterval(() => emit(true), HEARTBEAT_MS)
       : undefined;
     heartbeat?.unref();
+    stagedHome.sync();
     try {
       const result = await client.prompt(sessionId, options.prompt, {
         signal: options.signal,

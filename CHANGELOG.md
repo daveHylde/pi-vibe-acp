@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Restore a staged token file Vibe cleared after a rejected refresh, sync token
+  files again before every turn, and share the sealed OIDC and token-store
+  locks so parallel sessions are less likely to sign each other out.
+
 ## [0.11.0] - 2026-12-27
 
 - Send images to Vibe models that accept them, from your messages and from

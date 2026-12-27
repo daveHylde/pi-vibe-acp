@@ -294,12 +294,14 @@ The staged directory is created `0700` in the system temp directory and holds:
   the OS keyring, so the staged copy stays signed in without a path-bound
   ciphertext. While a worker runs, its token files and those in your real Vibe
   home are kept equal: a refresh in one worker reaches your Vibe home and every
-  other worker within a second, and so does a new login. Your Vibe home wins if both
-  changed, and a sign-in you removed there is not restored. `config.toml`
-  changes are never written back.
-- Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, the lock
-  that Vibe holds while it refreshes a sign-in (not on Windows), and the
-  startup caches, so credential bytes are never copied.
+  other worker within a second, and so does a new login. They are also synced
+  again before each turn, and a staged token file Vibe clears after a rejected
+  refresh is restored from your Vibe home. Your Vibe home wins if both changed,
+  and a sign-in you removed there is not restored. `config.toml` changes are
+  never written back.
+- Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, the locks
+  Vibe holds while refreshing or rewriting a token store (best-effort links on
+  Windows), and the startup caches, so credential bytes are never copied.
 - A `logs/session` link to your Vibe session logs for provider workers and
   delegation runs (probes omit it), so `session/load` across Pi restarts and
   `cache:report` still see Vibe's session history.
@@ -311,8 +313,10 @@ bridge-only mode subagents, background processes, and connectors are off.
 Probes additionally disable session logging, MCP, connectors, and project
 context. API key (`.env`) and OS keyring auth work unchanged, including
 Windows' sealed OIDC token file. An OS keyring is the safest store, because all
-workers then use one sign-in. With Windows' sealed OIDC store, two workers that
-refresh at the same moment can still race; the other may need `/vibe login` once.
+workers then use one sign-in. With Windows' sealed OIDC store, lock sharing
+needs hard links or symlinks to work across the staged and real homes; where
+neither is available, two workers that refresh at the same moment can still
+race and the other may need `/vibe login` once.
 
 Thinking is only sent when Pi actually picked a level. With no level selected,
 Vibe keeps whatever its staged copy had, instead of being reset to `off`.
