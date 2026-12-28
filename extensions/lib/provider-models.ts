@@ -7,12 +7,12 @@ import type {
   ModelsRefreshResult,
   ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
-import { AcpClient, resolveCommand } from "./acp-client.js";
+import { AcpClient, detectAgentVersion, resolveCommand } from "./acp-client.js";
 import { readEnvVar } from "./env.js";
 import { readConfiguredVision, readModelCatalog } from "./model-catalog.js";
 import { supportsImagePrompt, supportsSessionClose, type AcpConfigOption } from "./protocol.js";
 import { explainTurnError } from "./vibe.js";
-import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
+import { buildStagedVibeEnv, openVibeHome, type VibeHomeLease } from "./vibe-home.js";
 
 export const VIBE_PROVIDER_ID = "vibe";
 export const VIBE_API_ID = "vibe-acp";
@@ -171,7 +171,7 @@ export async function discoverVibeModels(
   options: DiscoverVibeModelsOptions,
 ): Promise<VibeModel[]> {
   let client: AcpClient | undefined;
-  let stagedHome: StagedVibeHome | undefined;
+  let stagedHome: VibeHomeLease | undefined;
   let sessionId: string | undefined;
   let closeSupported = false;
   let authMethodCount = 0;
@@ -195,11 +195,18 @@ export async function discoverVibeModels(
   const closeTasks: Promise<unknown>[] = [];
 
   try {
-    stagedHome = stageVibeHome({ env: options.env, shareSessions: false });
+    const version = await detectAgentVersion({
+      command: options.command,
+      args: options.args,
+      cwd: options.cwd,
+      env: options.env,
+    });
+    stagedHome = openVibeHome({ env: options.env, shareSessions: false, version });
     const stagedEnv = buildStagedVibeEnv({
       baseEnv: options.env,
       stagedHome: stagedHome.path,
       mode: "probe",
+      sharedHome: stagedHome.shared,
     });
     client = new AcpClient({
       command: options.command,

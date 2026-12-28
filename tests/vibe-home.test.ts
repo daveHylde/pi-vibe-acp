@@ -1,12 +1,14 @@
 import "./vibe-home.js";
 import assert from "node:assert/strict";
 import {
+  closeSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
-  realpathSync,
   readFileSync,
   rmSync,
   statSync,
@@ -16,7 +18,14 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { buildStagedVibeEnv, resolveVibeHome, stageVibeHome } from "../extensions/lib/vibe-home.js";
+import {
+  buildStagedVibeEnv,
+  openVibeHome,
+  resolveVibeHome,
+  SHARED_VIBE_HOME_MIN_VERSION,
+  stageVibeHome,
+  supportsSharedVibeHome,
+} from "../extensions/lib/vibe-home.js";
 
 test("resolveVibeHome honors VIBE_HOME, expands ~, and treats empty as unset", () => {
   const defaultHome = join(homedir(), ".vibe");
@@ -220,6 +229,96 @@ test("stageVibeHome skips session log link when shareSessions is false", () => {
   }
 });
 
+test("shared Vibe homes start at the first version with session-only config writes", () => {
+  assert.equal(SHARED_VIBE_HOME_MIN_VERSION, "3.2.5");
+  for (const version of ["3.2.5", "3.2.6", "3.2.9", "3.3.0", "4.0.0", "v3.2.5"]) {
+    assert.equal(supportsSharedVibeHome(version), true, version);
+  }
+  for (const version of [undefined, "", "garbage", "3.1.5", "3.2.4", "3.2.4-fake", "2.9.9"]) {
+    assert.equal(supportsSharedVibeHome(version), false, String(version));
+  }
+});
+
+test("openVibeHome shares the real home on 3.2.5+ and keeps it untouched on dispose", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-shared-home-"));
+  try {
+    writeFileSync(join(source, "config.toml"), 'active_model = "mistral-large-4-0"\n');
+    writeFileSync(join(source, "oidc_tokens.json"), '{"access_token":"tok"}\n');
+    const home = openVibeHome({ sourceHome: source, shareSessions: true, version: "3.2.9" });
+    assert.equal(home.shared, true);
+    assert.equal(home.path, resolve(source));
+    assert.equal(home.sourceHome, resolve(source));
+    assert.deepEqual(readdirSync(source).sort(), ["config.toml", "oidc_tokens.json"]);
+    home.sync();
+    home.dispose();
+    // Disposal never removes or edits the real home.
+    assert.deepEqual(readdirSync(source).sort(), ["config.toml", "oidc_tokens.json"]);
+    assert.equal(readFileSync(join(source, "config.toml"), "utf8"), 'active_model = "mistral-large-4-0"\n');
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("openVibeHome stages a private copy for older or unknown Vibe versions", () => {
+  const source = mkdtempSync(join(tmpdir(), "pi-vibe-old-home-"));
+  try {
+    writeFileSync(join(source, "config.toml"), 'active_model = "mistral-large-4-0"\n');
+    for (const version of ["3.2.4", "3.1.5", undefined]) {
+      const home = openVibeHome({ sourceHome: source, shareSessions: false, version });
+      try {
+        assert.equal(home.shared, false, String(version));
+        assert.notEqual(home.path, resolve(source));
+        assert.equal(lstatSync(join(home.path, "config.toml")).isFile(), true);
+      } finally {
+        home.dispose();
+      }
+      assert.equal(existsSync(home.path), false, "staged home was not removed");
+    }
+  } finally {
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+test("buildStagedVibeEnv sends a shared home's compaction threshold through VIBE_MODELS", () => {
+  const shared = buildStagedVibeEnv({
+    baseEnv: { VIBE_MODELS: '{"other":{"name":"other","provider":"mistral","alias":"other"}}' },
+    stagedHome: "/real/vibe",
+    mode: "provider",
+    sharedHome: true,
+    model: "mistral-large-4-0",
+    autoCompactThreshold: 1_024_576,
+    modelIdentity: { name: "mistral-large-4-0", provider: "mistral" },
+  });
+  assert.deepEqual(JSON.parse(shared.VIBE_MODELS ?? "{}"), {
+    other: { name: "other", provider: "mistral", alias: "other" },
+    "mistral-large-4-0": {
+      name: "mistral-large-4-0",
+      provider: "mistral",
+      alias: "mistral-large-4-0",
+      auto_compact_threshold: 1_024_576,
+    },
+  });
+
+  const noIdentity = buildStagedVibeEnv({
+    baseEnv: {},
+    stagedHome: "/real/vibe",
+    mode: "provider",
+    sharedHome: true,
+    model: "custom",
+    autoCompactThreshold: 1_024_576,
+  });
+  assert.equal(noIdentity.VIBE_MODELS, undefined, "a guessed model provider must not be injected");
+
+  const staged = buildStagedVibeEnv({
+    baseEnv: {},
+    stagedHome: "/tmp/pi-vibe-home-x",
+    mode: "provider",
+    model: "mistral-large-4-0",
+    autoCompactThreshold: 1_024_576,
+  });
+  assert.equal(staged.VIBE_MODELS, undefined, "a staged home patches config.toml instead");
+});
+
 test("buildStagedVibeEnv pins isolation flags per mode and preserves caller agent/auth env", () => {
   const probeEnv = buildStagedVibeEnv({
     baseEnv: { MISTRAL_API_KEY: "keep-me" },
@@ -352,7 +451,7 @@ test("a staged home neither restores a sign-in removed at the source nor removes
   }
 });
 
-test("staged homes share the source's token-store locks", { skip: process.platform === "win32" }, () => {
+test("staged homes share the source's token-store locks as regular files", { skip: process.platform === "win32" }, () => {
   const source = mkdtempSync(join(tmpdir(), "pi-vibe-refresh-lock-"));
   const names = [
     ".oidc_tokens.json.refresh.lock",
@@ -363,10 +462,17 @@ test("staged homes share the source's token-store locks", { skip: process.platfo
   const staged = stageVibeHome({ sourceHome: source, shareSessions: false });
   try {
     for (const name of names) {
-      // Symlinks on POSIX; hard links or symlinks on Windows where available.
       const stagedLock = join(staged.path, name);
+      const sourceLock = join(source, name);
       assert.equal(existsSync(stagedLock), true, `${name} was not staged`);
-      assert.equal(realpathSync(stagedLock), realpathSync(join(source, name)));
+      // Vibe's filelock opens lock files with O_NOFOLLOW: a symlink fails with
+      // ELOOP, so the staged lock must be a regular hard link to the source.
+      assert.equal(lstatSync(stagedLock).isFile(), true, `${name} is not a regular file`);
+      assert.equal(lstatSync(stagedLock).isSymbolicLink(), false, `${name} is a symlink`);
+      assert.equal(statSync(stagedLock).ino, statSync(sourceLock).ino, `${name} is not a hard link`);
+      assert.equal(statSync(stagedLock).dev, statSync(sourceLock).dev, `${name} is on another filesystem`);
+      const fd = openSync(stagedLock, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      closeSync(fd);
     }
   } finally {
     staged.dispose();

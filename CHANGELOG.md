@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-28
+
+- On Vibe 3.2.5+, workers, delegation runs, and probes share your real
+  `VIBE_HOME` instead of staging token copies, removing the copy/refresh race
+  that could leave a session signed out. The auto-compaction threshold travels
+  per worker through `VIBE_MODELS` there. Vibe 3.2.4 and older keep the staged
+  home because their ACP model and thinking changes persist to `config.toml`.
+- Hard-link Vibe's token-store locks instead of symlinking them on POSIX,
+  where Vibe's `filelock` opens lock files with `O_NOFOLLOW` and failed with
+  `ELOOP`, reporting the file-backed sign-in as signed out. Stage the worker
+  home on the source home's filesystem when `$TMPDIR` is a different one so
+  the hard links can be created. Reported by @chris-hatton (#49).
 - Start a fresh Vibe session whenever Pi compacts. A turn parked on a tool
   call resumed the old Vibe session with its full history, so context never
   shrank and Pi compacted again every few tool calls.

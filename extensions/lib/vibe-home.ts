@@ -30,19 +30,41 @@ import { readEnvVar } from "./env.js";
  * configured providers, auth, and persisted session logs.
  */
 
-export interface StagedVibeHome {
-  /** Absolute path to the private staged `VIBE_HOME` directory. */
+export interface VibeHomeLease {
+  /** Absolute path to the `VIBE_HOME` the worker runs against. */
   readonly path: string;
-  /** Resolved source Vibe home that this staged directory mirrored. */
+  /** Resolved source Vibe home (`$VIBE_HOME`, or `~/.vibe`). */
   readonly sourceHome: string;
+  /**
+   * True when the worker runs against the source home itself. Vibe 3.2.5+
+   * keeps model and thinking changes session-scoped, so sharing the real home
+   * avoids token copies and lock links entirely.
+   */
+  readonly shared: boolean;
   /**
    * Sync token files now instead of waiting for a watcher event or the poll.
    * Call before a turn so a refresh another worker made while this one was idle
-   * is in its staged home before Vibe reloads tokens.
+   * is in its staged home before Vibe reloads tokens. A no-op for shared homes.
    */
   sync(): void;
-  /** Remove the staged directory without touching any symlinked source files. */
+  /** Remove a staged directory without touching any symlinked source files. */
   dispose(): void;
+}
+
+/** First Vibe release whose ACP model and thinking writes are session-only. */
+export const SHARED_VIBE_HOME_MIN_VERSION = "3.2.5";
+
+/**
+ * Whether Vibe's ACP config writes stay session-scoped. Vibe 3.2.5+ sends
+ * `session_only=True` when ACP selects a model or thinking level, so a shared
+ * real `VIBE_HOME` cannot change the user's saved `config.toml` defaults.
+ * Older releases persist those choices, so they keep their staged home.
+ */
+export function supportsSharedVibeHome(version: string | undefined): boolean {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version?.trim() ?? "");
+  if (!match) return false;
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  return major > 3 || (major === 3 && (minor > 2 || (minor === 2 && patch >= 5)));
 }
 
 export interface StageVibeHomeOptions {
@@ -58,6 +80,13 @@ export interface StageVibeHomeOptions {
   model?: string;
   /** Maximum `auto_compact_threshold` to stage so Pi compacts before Vibe does. */
   autoCompactThreshold?: number;
+  /** Agent version, deciding whether the real Vibe home can be shared. */
+  version?: string;
+}
+
+export interface VibeModelEnvIdentity {
+  name?: string;
+  provider?: string;
 }
 
 export interface BuildStagedVibeEnvOptions {
@@ -68,6 +97,14 @@ export interface BuildStagedVibeEnvOptions {
   bridge?: boolean;
   /** True when Vibe's native tools are disabled via the bundled `pi-bridge` profile. */
   bridgeOnly?: boolean;
+  /** True when `stagedHome` is the user's real Vibe home rather than a staged copy. */
+  sharedHome?: boolean;
+  /** Active model alias whose compaction threshold travels in `VIBE_MODELS`. */
+  model?: string;
+  /** Compaction threshold for a shared home, where we never edit `config.toml`. */
+  autoCompactThreshold?: number;
+  /** Identity fields a `VIBE_MODELS` entry needs to validate in Vibe's env layer. */
+  modelIdentity?: VibeModelEnvIdentity;
 }
 
 /**
@@ -99,9 +136,10 @@ const COPIED_FILES = [
 const TOKEN_FILES = ["oidc_tokens.json", "oidc_tokens.sealed.json", "mcp_oauth_tokens.json"] as const;
 
 /**
- * Vibe's locks beside the token files. Vibe opens them through symlinks, so
- * linking them makes all homes refresh and mutate the store one at a time.
- * The sealed names cover Windows' keyring-key-plus-sealed-file store.
+ * Vibe's locks beside the token files. Vibe opens them through hard links
+ * (filelock opens lock files with O_NOFOLLOW, so POSIX symlinks fail with
+ * ELOOP), making all homes refresh and mutate the store one at a time. The
+ * sealed names cover Windows' keyring-key-plus-sealed-file store.
  */
 const SHARED_LOCKS = [
   ".oidc_tokens.json.refresh.lock",
@@ -186,21 +224,40 @@ function linkSharedLocks(sourceHome: string, stagedPath: string): void {
       writeFileSync(sourceLock, "", { flag: "a", mode: 0o600 });
       tryChmod(sourceLock, 0o600);
       const stagedLock = join(stagedPath, name);
-      // POSIX symlinks work across filesystems. Windows usually needs a hard
-      // link (same volume) or Developer Mode for symlinks; try both.
+      // Vibe's filelock opens lock files with O_NOFOLLOW, so a POSIX symlink
+      // fails with ELOOP and Vibe reports the OIDC store as unusable. Hard
+      // links are regular files sharing the source inode, so both homes
+      // contend on one lock; stageVibeHome keeps them on one filesystem.
+      // On Windows a symlink remains a last resort where hard links fail.
       try {
-        if (process.platform === "win32") linkSync(sourceLock, stagedLock);
-        else symlinkSync(sourceLock, stagedLock);
-      } catch {
-        try {
-          symlinkSync(sourceLock, stagedLock);
-        } catch {
-          linkSync(sourceLock, stagedLock);
-        }
+        linkSync(sourceLock, stagedLock);
+      } catch (error) {
+        if (process.platform !== "win32") throw error;
+        symlinkSync(sourceLock, stagedLock);
       }
     } catch {
       // Best-effort: without the shared lock, Vibe still reloads a token that another home refreshed.
     }
+  }
+}
+
+/**
+ * Pick a staging parent on the same filesystem as the source home when one
+ * exists, so token-store locks can be hard-linked across the two homes. The
+ * system temp directory is often a different filesystem (tmpfs), where hard
+ * links fail with EXDEV.
+ */
+function stagingBase(sourceHome: string): string {
+  const temp = tmpdir();
+  try {
+    if (existsSync(sourceHome) && statSync(sourceHome).dev === statSync(temp).dev) return temp;
+    if (!existsSync(sourceHome)) return temp;
+    const shared = join(sourceHome, ".pi-vibe-acp", "staged");
+    mkdirSync(shared, { recursive: true, mode: 0o700 });
+    tryChmod(shared, 0o700);
+    return shared;
+  } catch {
+    return temp;
   }
 }
 
@@ -282,11 +339,11 @@ function syncTokens(
  *
  * The caller owns `dispose()` and should invoke it when the child process exits.
  */
-export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHome {
+export function stageVibeHome(options: StageVibeHomeOptions = {}): VibeHomeLease {
   const sourceHome = options.sourceHome
     ? resolve(options.sourceHome)
     : resolveVibeHome(options.env ?? process.env);
-  const stagedPath = mkdtempSync(join(tmpdir(), "pi-vibe-home-"));
+  const stagedPath = mkdtempSync(join(stagingBase(sourceHome), "pi-vibe-home-"));
   tryChmod(stagedPath, 0o700);
   const syncedTokens = new Map<string, Buffer>();
 
@@ -355,6 +412,7 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
   return {
     path: stagedPath,
     sourceHome,
+    shared: false,
     sync: tokens.sync,
     dispose() {
       if (disposed) return;
@@ -370,7 +428,81 @@ export function stageVibeHome(options: StageVibeHomeOptions = {}): StagedVibeHom
 }
 
 /**
- * Build the child-process environment for a staged `VIBE_HOME`, pinning
+ * Use the user's real Vibe home when the agent keeps model/thinking changes
+ * session-scoped, and a private staged copy otherwise.
+ *
+ * Vibe 3.2.5+ writes ACP model and thinking picks only to the session, so a
+ * shared home keeps one token store, one set of session pins, and no lock
+ * links or token syncing. Older releases persist cache picks into
+ * `config.toml`, so they still get a staged home.
+ */
+export function openVibeHome(options: StageVibeHomeOptions = {}): VibeHomeLease {
+  const sourceHome = options.sourceHome
+    ? resolve(options.sourceHome)
+    : resolveVibeHome(options.env ?? process.env);
+  if (supportsSharedVibeHome(options.version)) {
+    return {
+      path: sourceHome,
+      sourceHome,
+      shared: true,
+      sync() {},
+      dispose() {},
+    };
+  }
+  return stageVibeHome({ ...options, sourceHome });
+}
+
+function objectRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+/**
+ * Put one model's compaction threshold in `VIBE_MODELS` while preserving other
+ * model overrides. Vibe's environment layer validates each model entry on its
+ * own, so `name` and `provider` travel alongside the threshold; when a model
+ * already has an env entry, its fields win. Unknown identity leaves the env
+ * alone so a custom provider is never guessed.
+ */
+function modelThresholdEnv(
+  current: string | undefined,
+  model: string | undefined,
+  threshold: number | undefined,
+  identity: VibeModelEnvIdentity | undefined,
+): string | undefined {
+  const alias = model?.trim() ?? "";
+  const safeThreshold = Math.trunc(threshold ?? 0);
+  if (!alias || !Number.isFinite(safeThreshold) || safeThreshold <= 0) return undefined;
+  let models: Record<string, unknown> = {};
+  if (current?.trim()) {
+    try {
+      models = objectRecord(JSON.parse(current)) ?? {};
+    } catch {
+      models = {};
+    }
+  }
+  const existing = objectRecord(models[alias]) ?? {};
+  const priorName = typeof existing.name === "string" && existing.name.trim() ? existing.name.trim() : undefined;
+  const priorProvider = typeof existing.provider === "string" && existing.provider.trim() ? existing.provider.trim() : undefined;
+  const priorAlias = typeof existing.alias === "string" && existing.alias.trim() ? existing.alias.trim() : undefined;
+  const name = priorName ?? identity?.name?.trim();
+  const provider = priorProvider ?? identity?.provider?.trim();
+  if (!name || !provider) return undefined;
+  return JSON.stringify({
+    ...models,
+    [alias]: {
+      ...existing,
+      name,
+      provider,
+      alias: priorAlias ?? alias,
+      auto_compact_threshold: safeThreshold,
+    },
+  });
+}
+
+/**
+ * Build the child-process environment for a Vibe home lease, pinning
  * isolation flags appropriate to the launch mode while preserving auth,
  * OS keyring access, and caller-supplied `VIBE_DEFAULT_AGENT` / `VIBE_AGENT_PATHS`.
  */
@@ -384,6 +516,15 @@ export function buildStagedVibeEnv(options: BuildStagedVibeEnvOptions): NodeJS.P
   }
 
   merged.VIBE_HOME = options.stagedHome;
+  if (options.sharedHome) {
+    const models = modelThresholdEnv(
+      merged.VIBE_MODELS,
+      options.model,
+      options.autoCompactThreshold,
+      options.modelIdentity,
+    );
+    if (models !== undefined) merged.VIBE_MODELS = models;
+  }
   merged.VIBE_ENABLE_UPDATE_CHECKS = "false";
   merged.VIBE_ENABLE_AUTO_UPDATE = "false";
   merged.VIBE_ENABLE_TELEMETRY = "false";

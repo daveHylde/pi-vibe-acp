@@ -18,6 +18,13 @@ const flag = (name) => {
 
 const behavior = flag("--behavior") ?? "normal";
 const reportPath = flag("--report");
+// Agent version reported in initialize (and by --version), for usage-format
+// and shared-home version-gating tests.
+const agentVersion = flag("--agent-version") ?? "3.1.4-fake";
+if (argv.includes("--version") || argv.includes("-v")) {
+  process.stdout.write(`vibe-acp ${agentVersion}\n`);
+  process.exit(0);
+}
 // One line per process this agent starts, so a test can prove a client reused
 // a warm agent instead of paying the handshake again.
 const spawnLog = flag("--spawn-log");
@@ -49,8 +56,6 @@ const exitOnTurn = Number(flag("--exit-on-turn") ?? 0);
 // Text planted in an agent failure, so a test can prove it never reaches output
 // that gets pasted into a bug report.
 const errorSentinel = flag("--error-sentinel");
-// Agent version reported in initialize, for usage-format verification tests.
-const agentVersion = flag("--agent-version") ?? "3.1.4-fake";
 // Advertise ACP image input only when the test explicitly asks for it.
 const imageCapability = flag("--image-capability") === "true";
 // JSON overrides merged into the two discovered model choices by index.
@@ -99,11 +104,12 @@ const report = {
   closedSessionIds: [],
   /** Client tools this client advertised, and what it answered for them. */
   clientCapabilities: null,
-  /** Launch environment relevant to staged VIBE_HOME and bridge-only selection. */
+  /** Launch environment relevant to VIBE_HOME, compaction env, and bridge-only selection. */
   env: {
     VIBE_HOME: process.env.VIBE_HOME ?? null,
     VIBE_DEFAULT_AGENT: process.env.VIBE_DEFAULT_AGENT ?? null,
     VIBE_AGENT_PATHS: process.env.VIBE_AGENT_PATHS ?? null,
+    VIBE_MODELS: process.env.VIBE_MODELS ?? null,
   },
   clientToolCalls: [],
   clientToolResults: [],

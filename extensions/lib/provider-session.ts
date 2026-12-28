@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AssistantMessage, JsonObject, Message, ToolResultMessage } from "@earendil-works/pi-ai";
-import { AcpAbortError, AcpClient, AcpTimeoutError, resolveCommand, resolvePromptMaxTimeoutMs } from "./acp-client.js";
+import { AcpAbortError, AcpClient, AcpTimeoutError, detectAgentVersion, resolveCommand, resolvePromptMaxTimeoutMs } from "./acp-client.js";
 import {
   isMcpParkedCall,
   planClientRequest,
@@ -37,7 +37,8 @@ import {
 import { isVerifiedUsageVersion } from "./usage-version.js";
 import { acpImagesFromMessages, acpImagesFromToolResult } from "./images.js";
 import { readEnvVar } from "./env.js";
-import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
+import { buildStagedVibeEnv, openVibeHome, type VibeHomeLease } from "./vibe-home.js";
+import { readModelIdentity } from "./model-catalog.js";
 import {
   CLIENT_METHODS,
   readUsageMeta,
@@ -321,8 +322,8 @@ interface ActiveTurnCallbacks {
 
 interface WarmSession {
   client: AcpClient;
-  /** Private staged VIBE_HOME owned by this worker, removed on close. */
-  stagedHome: StagedVibeHome;
+  /** VIBE_HOME lease for this worker: shared with the real home on Vibe 3.2.5+, staged on older releases. */
+  stagedHome: VibeHomeLease;
   /** Pool key: cwd, or [cwd, Pi session id] when Pi supplied one. */
   key: string;
   sessionId: string;
@@ -1906,18 +1907,33 @@ export class VibeSessionPool {
     const bridgeOnly = Boolean(
       options.env && readEnvVar(options.env, "VIBE_DEFAULT_AGENT") === "pi-bridge",
     );
-    const stagedHome = stageVibeHome({
+    const version = await detectAgentVersion({
+      command: options.command,
+      args: options.args,
+      cwd: options.cwd,
+      env: options.env,
+    });
+    const autoCompactThreshold = maxVibeAutoCompactThreshold(options.contextWindow);
+    const stagedHome = openVibeHome({
       env: options.env,
       shareSessions: true,
       model: options.model,
-      autoCompactThreshold: maxVibeAutoCompactThreshold(options.contextWindow),
+      autoCompactThreshold,
+      version,
     });
+    const modelIdentity = stagedHome.shared && autoCompactThreshold
+      ? readModelIdentity(stagedHome.path, options.model)
+      : undefined;
     const stagedEnv = buildStagedVibeEnv({
       baseEnv: options.env,
       stagedHome: stagedHome.path,
       mode: "provider",
       bridge: bridgeTools.length > 0,
       bridgeOnly,
+      sharedHome: stagedHome.shared,
+      model: options.model,
+      autoCompactThreshold,
+      modelIdentity,
     });
 
     const client = new AcpClient({

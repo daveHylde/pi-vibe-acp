@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { modelEntries } from "./compaction.js";
+import { tomlString } from "./toml.js";
 
 /** What Vibe's model catalog says about each model, by id and alias. */
 export interface ModelCatalog {
@@ -41,6 +42,64 @@ export function parseModelCatalog(text: string): ModelCatalog {
       return typeof vision === "boolean" ? vision : undefined;
     }, (a, b) => a && b),
   };
+}
+
+export interface VibeModelIdentity {
+  name: string;
+  provider: string;
+}
+
+/**
+ * Resolve the `name` and `provider` Vibe's env layer requires for a sparse
+ * `VIBE_MODELS` entry. A configured model's own fields win; a catalog model
+ * takes its catalog id and Mistral provider. When neither names a provider
+ * (for example an inline `models = [...]` entry), return `undefined` rather
+ * than guessing Mistral and risking redirecting a custom model's requests.
+ */
+export function readModelIdentity(vibeHome: string, alias: string): VibeModelIdentity | undefined {
+  const key = alias.trim();
+  let name: string | undefined;
+  let provider: string | undefined;
+  try {
+    for (const { alias: entryAlias, body } of modelEntries(readFileSync(join(vibeHome, "config.toml"), "utf8"))) {
+      if (entryAlias !== key) continue;
+      // Vibe keeps the last entry for an alias, even when it drops a field.
+      const read = (field: string): string | undefined => {
+        const found = body.find(({ entry }) => entry?.path.length === 1 && entry.path[0] === field);
+        const value = found?.entry ? tomlString(found.entry.value) : undefined;
+        return value?.trim() || undefined;
+      };
+      name = read("name");
+      provider = read("provider");
+    }
+  } catch {
+    // Missing or unreadable config: fall through to the catalog.
+  }
+  let catalogId: string | undefined;
+  try {
+    catalogId = parseModelCatalogIds(readFileSync(join(vibeHome, "model_catalog_cache.json"), "utf8")).get(key);
+  } catch {
+    // Missing or unreadable catalog cache: only configured fields can identify the model.
+  }
+  name ??= catalogId;
+  provider ??= catalogId !== undefined ? "mistral" : undefined;
+  if (!name || !provider) return undefined;
+  return { name, provider };
+}
+
+function parseModelCatalogIds(text: string): Map<string, string> {
+  const ids = new Map<string, string>();
+  for (const account of values(JSON.parse(text))) {
+    for (const model of values(record(record(account).payload).models)) {
+      const entry = record(model);
+      if (typeof entry.id !== "string") continue;
+      ids.set(entry.id, entry.id);
+      for (const alias of values(entry.aliases)) {
+        if (typeof alias === "string") ids.set(alias, entry.id);
+      }
+    }
+  }
+  return ids;
 }
 
 /** `supports_images` for models the user configured, which no catalog lists. */

@@ -9,6 +9,8 @@ import {
   DEFAULT_PROMPT_MAX_TIMEOUT_MS,
   INIT_TIMEOUT_ENV,
   PROMPT_MAX_TIMEOUT_ENV,
+  detectAgentVersion,
+  parseAgentVersion,
   resolveCommand,
   resolveInitTimeoutMs,
   resolvePromptMaxTimeoutMs,
@@ -31,6 +33,25 @@ function connect(agent: ReturnType<typeof fakeAgent>, overrides: Partial<Constru
     ...overrides,
   });
 }
+
+test("parseAgentVersion and detectAgentVersion read vibe-acp's --version output", async () => {
+  assert.equal(parseAgentVersion("vibe-acp 3.2.9\n"), "3.2.9");
+  assert.equal(parseAgentVersion("v3.2.5-fake\n"), "3.2.5-fake");
+  assert.equal(parseAgentVersion("not a version"), undefined);
+  assert.equal(parseAgentVersion(undefined), undefined);
+
+  const agent = fakeAgent();
+  try {
+    const version = await detectAgentVersion({
+      command: agent.command,
+      args: [...agent.args, "--agent-version", "3.2.9"],
+      cwd: agent.dir,
+    });
+    assert.equal(version, "3.2.9");
+  } finally {
+    agent.cleanup();
+  }
+});
 
 test("session/prompt sends inline image data and MIME types when advertised", async (t) => {
   const agent = fakeAgent("normal");

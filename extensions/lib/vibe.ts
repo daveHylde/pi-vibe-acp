@@ -4,12 +4,13 @@ import {
   AcpAbortError,
   AcpClient,
   AcpTimeoutError,
+  detectAgentVersion,
   PROMPT_MAX_TIMEOUT_ENV,
   resolvePromptMaxTimeoutMs,
 } from "./acp-client.js";
 import { piRetriesFailure } from "./retry.js";
 import { usageVersionInfo, type UsageVersionInfo } from "./usage-version.js";
-import { buildStagedVibeEnv, stageVibeHome, type StagedVibeHome } from "./vibe-home.js";
+import { buildStagedVibeEnv, openVibeHome, type VibeHomeLease } from "./vibe-home.js";
 import {
   AGENT_METHODS,
   readUsageMeta,
@@ -243,16 +244,24 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
   let adjusted: VibeAdjustment[] = [];
   let authMethodCount = 0;
   let closeSupported = false;
-  let stagedHome: StagedVibeHome | undefined;
+  let stagedHome: VibeHomeLease | undefined;
 
   try {
     // Already cancelled: report it without starting an agent just to kill it.
     if (options.signal?.aborted) throw new AcpAbortError("initialize");
-    stagedHome = stageVibeHome({ env: options.env, shareSessions: true });
+    const version = await detectAgentVersion({
+      command: options.command,
+      args: options.args,
+      cwd: options.cwd,
+      env: options.env,
+    });
+    if (options.signal?.aborted) throw new AcpAbortError("initialize");
+    stagedHome = openVibeHome({ env: options.env, shareSessions: true, version });
     const stagedEnv = buildStagedVibeEnv({
       baseEnv: options.env,
       stagedHome: stagedHome.path,
       mode: "delegation",
+      sharedHome: stagedHome.shared,
     });
     client = createClient({ ...options, env: stagedEnv }, permission, hooks);
     const init = await client.initialize(
@@ -373,16 +382,23 @@ export async function readVibeDoctor(
   assertDirectory(options.cwd);
 
   let client: AcpClient | undefined;
-  let stagedHome: StagedVibeHome | undefined;
+  let stagedHome: VibeHomeLease | undefined;
   let sessionId: string | undefined;
   let closeSupported = false;
   let authMethodCount = 0;
   try {
-    stagedHome = stageVibeHome({ env: options.env, shareSessions: false });
+    const version = await detectAgentVersion({
+      command: options.command,
+      args: options.args,
+      cwd: options.cwd,
+      env: options.env,
+    });
+    stagedHome = openVibeHome({ env: options.env, shareSessions: false, version });
     const stagedEnv = buildStagedVibeEnv({
       baseEnv: options.env,
       stagedHome: stagedHome.path,
       mode: "probe",
+      sharedHome: stagedHome.shared,
     });
     client = new AcpClient({
       command: options.command,
@@ -857,7 +873,7 @@ export function explainTurnError(
 /** Tracks one-shot agents through session close and process disposal. */
 const pendingTeardowns = new Set<Promise<void>>();
 
-function scheduleTeardown(client: AcpClient, sessionId?: string, stagedHome?: StagedVibeHome): void {
+function scheduleTeardown(client: AcpClient, sessionId?: string, stagedHome?: VibeHomeLease): void {
   const task = (async () => {
     try {
       if (sessionId) await client.closeSession(sessionId);

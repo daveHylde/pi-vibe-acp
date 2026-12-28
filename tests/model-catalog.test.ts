@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parseModelCatalog, readConfiguredVision, readModelCatalog } from "../extensions/lib/model-catalog.js";
+import { parseModelCatalog, readConfiguredVision, readModelCatalog, readModelIdentity } from "../extensions/lib/model-catalog.js";
 
 const catalog = (...accounts: unknown[][]) =>
   JSON.stringify(Object.fromEntries(accounts.map((models, index) => [`account-${index}`, { payload: { models } }])));
@@ -33,6 +33,32 @@ test("a model accepts images only when every account's catalog says so", () => {
     [model("yes", true), model("mixed", false)],
   ));
   assert.deepEqual([...vision].sort(), [["mixed", false], ["no", false], ["yes", true]]);
+});
+
+test("model identity prefers config fields, then the catalog id, and refuses to guess", () => {
+  const home = mkdtempSync(join(tmpdir(), "pi-vibe-model-identity-"));
+  try {
+    writeFileSync(join(home, "config.toml"), [
+      "[[models]]", 'alias = "custom"', 'name = "real-name"', 'provider = "selfhosted"',
+      "[[models]]", 'alias = "sparse"',
+    ].join("\n"));
+    writeFileSync(join(home, "model_catalog_cache.json"), catalog(
+      [{ id: "catalog-id", aliases: ["sparse", "catalog-alias"], max_context_length: 1000 }],
+    ));
+    assert.deepEqual(readModelIdentity(home, "custom"), { name: "real-name", provider: "selfhosted" });
+    assert.deepEqual(readModelIdentity(home, "sparse"), { name: "catalog-id", provider: "mistral" });
+    assert.deepEqual(readModelIdentity(home, "catalog-alias"), { name: "catalog-id", provider: "mistral" });
+    assert.equal(readModelIdentity(home, "unknown"), undefined);
+    assert.equal(readModelIdentity("/no/such/home", "plain"), undefined);
+
+    writeFileSync(
+      join(home, "config.toml"),
+      "models = [{ name = 'inline-one', provider = 'local', alias = 'inline-one' }]\n",
+    );
+    assert.equal(readModelIdentity(home, "inline-one"), undefined, "guessed a provider for inline models");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("image support of a configured model comes from its own config entry", () => {

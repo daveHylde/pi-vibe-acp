@@ -279,13 +279,27 @@ permanent one, which would rewrite your Vibe config.
 
 ## What changes in your Vibe install
 
-Nothing writes to your `~/.vibe/config.toml`. Each provider worker, delegation
-run, and discovery probe runs against a private staged `VIBE_HOME` mirrored
-from your real Vibe home (`$VIBE_HOME`, or `~/.vibe`), so model and thinking
-changes persist only for that worker and vanish when it closes. A crashed Pi or
-concurrent Pi sessions cannot leave your CLI defaults changed.
+On Vibe 3.2.5 and later, each provider worker, delegation run, and discovery
+probe runs against your real Vibe home (`$VIBE_HOME`, or `~/.vibe`). Those
+releases keep ACP model and thinking picks session-scoped, so they never rewrite
+`config.toml`; sharing the home lets every worker use the one token store Vibe
+locks and reloads correctly, with no token copies, syncing, or lock links.
+Vibe's own startup config migrations can still rewrite `config.toml` on an
+upgrade, just as launching the Vibe CLI would. The compaction threshold still
+stays per-worker through `VIBE_MODELS` for the active model when its identity
+resolves from your config or Vibe's catalog (otherwise the extension leaves it
+to Vibe's own compaction interception), because the shared `config.toml` is
+never edited by the extension.
 
-The staged directory is created `0700` in the system temp directory and holds:
+On Vibe 3.2.4 and older, ACP model and thinking picks are saved as your default,
+so those workers run against a private staged `VIBE_HOME` mirrored from your
+real Vibe home: model and thinking changes persist only for that worker and
+vanish when it closes, and a crashed Pi or concurrent Pi sessions cannot leave
+your CLI defaults changed.
+
+The staged directory is created `0700` in the system temp directory (or
+`$VIBE_HOME/.pi-vibe-acp/staged` when the temp directory is on another
+filesystem, so the locks below can be hard-linked) and holds:
 
 - `0600` copies of `config.toml`, `oidc_tokens.json`,
   `oidc_tokens.sealed.json`, and `mcp_oauth_tokens.json` (Vibe mutates
@@ -299,9 +313,13 @@ The staged directory is created `0700` in the system temp directory and holds:
   refresh is restored from your Vibe home. Your Vibe home wins if both changed,
   and a sign-in you removed there is not restored. `config.toml` changes are
   never written back.
-- Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, the locks
-  Vibe holds while refreshing or rewriting a token store (best-effort links on
-  Windows), and the startup caches, so credential bytes are never copied.
+- Hard links to the locks Vibe holds while refreshing or rewriting a token
+  store (best-effort hard links, with a symlink fallback on Windows, where hard
+  links are unavailable). Vibe's `filelock` opens lock files with `O_NOFOLLOW`,
+  so a POSIX symlink would make Vibe fail with `ELOOP` and report the token
+  store as unusable; hard links share one inode and keep the homes serialized.
+- Symlinks for `.env`, `auth_mechanism.json`, `trusted_folders.toml`, and the
+  startup caches, so credential bytes are never copied.
 - A `logs/session` link to your Vibe session logs for provider workers and
   delegation runs (probes omit it), so `session/load` across Pi restarts and
   `cache:report` still see Vibe's session history.
@@ -312,14 +330,14 @@ context and commit signature are off because Pi supplies them in the prompt; in
 bridge-only mode subagents, background processes, and connectors are off.
 Probes additionally disable session logging, MCP, connectors, and project
 context. API key (`.env`) and OS keyring auth work unchanged, including
-Windows' sealed OIDC token file. An OS keyring is the safest store, because all
-workers then use one sign-in. With Windows' sealed OIDC store, lock sharing
-needs hard links or symlinks to work across the staged and real homes; where
-neither is available, two workers that refresh at the same moment can still
-race and the other may need `/vibe login` once.
+Windows' sealed OIDC token file. On older Vibe versions, lock sharing between a
+staged and the real home needs hard links or symlinks; where neither is
+available, two workers that refresh at the same moment can still race and the
+other may need `/vibe login` once.
 
 Thinking is only sent when Pi actually picked a level. With no level selected,
-Vibe keeps whatever its staged copy had, instead of being reset to `off`.
+Vibe keeps whatever its staged copy or saved config had, instead of being reset
+to `off`.
 
 ## Metering
 
@@ -464,10 +482,11 @@ degradation.
   system prompt is not one of those: it is delivered as an instructions update
   inside the same conversation, so the warm session and its prompt cache
   survive the change.
-- Idle workers are reaped, but the pool has no hard worker-count cap. Each
-  worker's model and thinking settings live in its own staged `VIBE_HOME`, so
-  workers in the same workspace and separate Pi processes cannot overwrite each
-  other's settings.
+- Idle workers are reaped, but the pool has no hard worker-count cap. On Vibe
+  3.2.5+ each worker's model and thinking settings are session-scoped inside the
+  shared `VIBE_HOME`; on older versions they live in the worker's staged
+  `VIBE_HOME`, so workers in the same workspace and separate Pi processes cannot
+  overwrite each other's settings.
 - One Pi process at a time owns a Vibe conversation. Each claiming process
   publishes its own file under `$VIBE_HOME/.pi-vibe-acp/locks/<hash>/`
   (`~/.vibe` when `VIBE_HOME` is unset or empty) naming its pid, boot id,
@@ -517,8 +536,9 @@ name looks fast — `medium` or `flash` — else the first one discovered).
 each of which can affect user data: a changed launch profile must rebuild through
 the new binary instead of reusing the warm worker, a turn that fails after
 `session/prompt` was dispatched must not be replayed, a model turn must leave the
-user's `~/.vibe/config.toml` untouched in its staged `VIBE_HOME` and survive an
-idle reap the same way, and switching Vibe models must keep the warm worker
+user's `~/.vibe/config.toml` untouched (session-scoped on Vibe 3.2.5+, staged on
+older releases) and survive an idle reap the same way, and switching Vibe models
+must keep the warm worker
 until an idle reap, after which returning reloads the persisted session with
 `session/load`, sends only the next delta, and carries the earlier spend forward
 in its cumulative usage. It spawns every agent

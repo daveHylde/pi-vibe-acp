@@ -1,6 +1,6 @@
 {
   "name": "@juanbenjumea/pi-vibe-acp",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "description": "Mistral Vibe for Pi: Vibe's models in Pi's /model picker over ACP (vibe-acp), plus a delegation tool, with streaming, permission control, and token accounting.",
   "type": "module",
   "license": "MIT",
@@ -26,6 +26,7 @@
     "pack:check": "npm pack --dry-run --json",
     "gate": "npm run typecheck && npm test && npm run pack:check",
     "test:live": "node --import ./tests/resolve-hook.mjs tests/live-smoke.ts",
+    "test:live:local": "node --import ./tests/resolve-hook.mjs tests/live-local.ts",
     "test:live:provider": "node --import ./tests/resolve-hook.mjs tests/live-provider.ts",
     "test:live:verify": "node --import ./tests/resolve-hook.mjs tests/live-verify.ts",
     "cache:report": "node scripts/cache-report.mjs",

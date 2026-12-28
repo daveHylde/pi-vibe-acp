@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { FrameTooLargeError, readFrames, startAgentProcess, type AgentProcess } from "@juanbenjumea/pi-agent-runtime";
 import { debugLog } from "./debug.js";
 import { readEnvVar } from "./env.js";
@@ -120,6 +121,74 @@ export function resolvePromptMaxTimeoutMs(
 /** Command to spawn. A blank override means "not set", not "spawn nothing". */
 export function resolveCommand(command?: string): string {
   return command?.trim() || "vibe-acp";
+}
+
+const VERSION_PROBE_TIMEOUT_MS = 3_000;
+const versionProbes = new Map<string, Promise<string | undefined>>();
+
+/** Parse a semver-looking agent version from `--version` output. */
+export function parseAgentVersion(output: string | undefined): string | undefined {
+  if (!output) return undefined;
+  const match = /\bv?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?/.exec(output);
+  return match ? match[0].replace(/^v/, "") : undefined;
+}
+
+/**
+ * Ask the agent binary for its version (`--version`), cached per command,
+ * arguments, and PATH. Never throws: an unknown or old agent reports
+ * `undefined`, and callers fall back to the conservative staged home.
+ *
+ * The version decides whether ACP model/thinking changes are session-scoped
+ * (Vibe 3.2.5+), so it must be known before choosing a VIBE_HOME.
+ */
+export function detectAgentVersion(options: {
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<string | undefined> {
+  const command = resolveCommand(options.command);
+  const args = [...(options.args ?? []), "--version"];
+  const env = options.env ?? process.env;
+  const key = JSON.stringify([command, options.args ?? [], readEnvVar(env, "PATH") ?? null]);
+  const cached = versionProbes.get(key);
+  if (cached) return cached;
+  const probe = new Promise<string | undefined>((resolve) => {
+    let settled = false;
+    let stdout = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value?: string): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, {
+        cwd: options.cwd,
+        env,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      finish(undefined);
+      return;
+    }
+    timer = setTimeout(() => {
+      child.kill();
+      finish(undefined);
+    }, VERSION_PROBE_TIMEOUT_MS);
+    timer.unref?.();
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      if (stdout.length < 8_192) stdout += chunk.toString();
+    });
+    child.once("error", () => finish(undefined));
+    child.once("close", (code) => {
+      finish(code === 0 ? parseAgentVersion(stdout) : undefined);
+    });
+  });
+  versionProbes.set(key, probe);
+  return probe;
 }
 
 export type PermissionHandler = (

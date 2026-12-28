@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import {
   getSupportedThinkingLevels,
@@ -216,6 +216,22 @@ test("discoverVibeModels queries models and per-model thinking levels over ACP",
   ]);
   assert.notEqual(report.env.VIBE_HOME, process.env.VIBE_HOME);
   assert.equal(existsSync(report.env.VIBE_HOME), false, "staged VIBE_HOME was not cleaned up");
+}));
+
+test("Vibe 3.2.5+ discovery runs against the real VIBE_HOME", withTempDir(async (dir) => {
+  const vibeHome = join(dir, "real-vibe-home");
+  mkdirSync(vibeHome);
+  const reportPath = join(dir, "report.json");
+  const models = await discoverVibeModels({
+    cwd: dir,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--report", reportPath, "--agent-version", "3.2.9"],
+    env: { ...process.env, VIBE_HOME: vibeHome },
+  });
+  assert.deepEqual(models.map((model) => model.id), ["fake-one", "fake-two"]);
+  const report = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.equal(report.env.VIBE_HOME, resolve(vibeHome));
+  assert.equal(existsSync(vibeHome), true, "the real Vibe home was removed");
 }));
 
 test("discovery advertises images only when runtime and per-model metadata allow them", withTempDir(async (dir) => {
@@ -1103,6 +1119,52 @@ test("provider runs in a staged VIBE_HOME so model switches need no config resto
   ]);
   assert.notEqual(report.env.VIBE_HOME, process.env.VIBE_HOME);
   assert.equal(existsSync(report.env.VIBE_HOME), false, "staged VIBE_HOME was not cleaned up on reset");
+}));
+
+test("Vibe 3.2.5+ workers share the real VIBE_HOME and put compaction in VIBE_MODELS", withTempDir(async (dir) => {
+  const vibeHome = join(dir, "real-vibe-home");
+  mkdirSync(vibeHome);
+  writeFileSync(
+    join(vibeHome, "config.toml"),
+    '[[models]]\nalias = "fake-two"\nname = "fake-two-wire"\nprovider = "selfhosted"\n',
+  );
+  const reportPath = join(dir, "report.json");
+  const pool = new VibeSessionPool();
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    args: [FAKE_AGENT, "--report", reportPath, "--agent-version", "3.2.9"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath, VIBE_HOME: vibeHome });
+
+  const other = modelFromDiscovery({
+    id: "fake-two",
+    name: "Fake two",
+    thinkingLevels: ["off", "low", "high"],
+    contextWindow: 200_000,
+  });
+  const events = await collectEvents(
+    provider.streamSimple!(other, transcript([userMessage("Switch models")])),
+  );
+  assert.equal(events.at(-1)?.type, "done");
+
+  await pool.reset();
+  const report = JSON.parse(readFileSync(reportPath, "utf8"));
+  assert.equal(report.env.VIBE_HOME, resolve(vibeHome));
+  assert.equal(existsSync(vibeHome), true, "disposing a shared home must not remove it");
+  assert.deepEqual(JSON.parse(report.env.VIBE_MODELS), {
+    "fake-two": {
+      name: "fake-two-wire",
+      provider: "selfhosted",
+      alias: "fake-two",
+      auto_compact_threshold: 176_000,
+    },
+  });
+  assert.equal(
+    readFileSync(join(vibeHome, "config.toml"), "utf8"),
+    '[[models]]\nalias = "fake-two"\nname = "fake-two-wire"\nprovider = "selfhosted"\n',
+  );
 }));
 
 test("provider keeps the persisted model when the turn never changed it", withTempDir(async (dir) => {
