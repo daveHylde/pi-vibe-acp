@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { AcpAbortError, AcpClient } from "./acp-client.js";
 import {
   supportsSessionClose,
@@ -9,6 +12,27 @@ import {
 import { explainTurnError, VibeAcpError } from "./vibe.js";
 
 const ATTESTATION_TIMEOUT_MS = 5_000;
+const QUOTA_BUDGET_FILE = join(homedir(), ".pi", "agent", "tmp", "vibe-budget.json");
+
+/**
+ * Write the latest budget to a shared file so the quota extension can draw usage bars
+ * for the `vibe` provider. Best effort: the bars are decorative, never break a turn.
+ */
+function writeQuotaBudget(attestation: VibeAttestation): void {
+  const budget = attestation.account?.budget;
+  if (!budget || typeof budget.usagePercentage !== "number") return;
+  try {
+    mkdirSync(join(homedir(), ".pi", "agent", "tmp"), { recursive: true });
+    const tmp = `${QUOTA_BUDGET_FILE}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({
+      usagePercentage: budget.usagePercentage,
+      resetAt: budget.resetAt ?? null,
+      fetchedAt: attestation.checkedAt,
+      scopeKey: attestation.scopeKey,
+    }));
+    renameSync(tmp, QUOTA_BUDGET_FILE);
+  } catch {}
+}
 const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1_000;
 const FULL_ALLOWANCE_PERCENT = 100;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
@@ -173,7 +197,7 @@ export async function readSessionAttestation(
   const supported = Boolean(authStatus || identity || account);
   const scope = buildAccountScope(authStatus, identity, account);
   const scopeKey = scopeFingerprint(scope);
-  return {
+  const attestation: VibeAttestation = {
     supported,
     authStatus,
     identity,
@@ -182,6 +206,8 @@ export async function readSessionAttestation(
     scopeKey,
     checkedAt: Date.now(),
   };
+  writeQuotaBudget(attestation);
+  return attestation;
 }
 
 function formatResetDate(resetAt: string | null | undefined): string | undefined {
