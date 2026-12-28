@@ -640,6 +640,53 @@ test(
 );
 
 test(
+  "compaction drops a parked Vibe turn instead of resuming its stale history",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const spawnLog = join(dir, "spawns.log");
+    const shim = writeAgentShim(dir, "--behavior", "client-tools-once", "--spawn-log", spawnLog);
+    await withBin(shim, async () => {
+      const app = await startExtension(dir);
+      await app.useBinary(shim, { PI_VIBE_ACP_CLIENT_TOOLS: "1" });
+      try {
+        const system = {
+          role: "system",
+          content: "Stay brief.",
+          timestamp: 1,
+          toolsAdded: [{ name: "write", description: "Write", parameters: { type: "object", properties: {} } }],
+        } as unknown as Message;
+        const opening = userMessage("do it");
+        const parked = await app.stream([system, opening]);
+        assert.ok(parked.type === "done" && parked.reason === "toolUse", JSON.stringify(parked));
+        const call = parked.message.content.find((block) => block.type === "toolCall");
+        assert.ok(call?.type === "toolCall");
+        const result: Message = {
+          role: "toolResult",
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: "text", text: "Wrote note.txt" }],
+          isError: false,
+          timestamp: 3,
+        };
+
+        await app.emit({ type: "session_compact" });
+        const compacted = await app.stream([
+          system,
+          userMessage("Compacted summary"),
+          parked.message,
+          result,
+        ]);
+
+        assert.ok(compacted.type === "done" && compacted.reason === "toolUse", JSON.stringify(compacted));
+        assert.equal(spawnCount(spawnLog), 2, "the compacted turn reused the stale Vibe session");
+      } finally {
+        await app.shutdown();
+      }
+    });
+  }),
+);
+
+test(
   "branch navigation keeps the warm worker instead of rebuilding it",
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
