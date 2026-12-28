@@ -931,11 +931,23 @@ function parseAccount(raw: unknown): AcpAccount | undefined {
 
   const rawBudget = obj.budget && typeof obj.budget === "object" ? (obj.budget as Record<string, unknown>) : undefined;
   const usagePct = rawBudget ? (rawBudget.usage_percentage ?? rawBudget.usagePercentage) : undefined;
+  const rawWindows = rawBudget?.windows;
+  const windows = Array.isArray(rawWindows)
+    ? rawWindows.flatMap((w) => {
+        if (!w || typeof w !== "object") return [];
+        const wo = w as Record<string, unknown>;
+        const name = asString(wo.name);
+        const pct = wo.usage_percentage ?? wo.usagePercentage;
+        if (!name || typeof pct !== "number" || !Number.isFinite(pct)) return [];
+        return [{ name, usagePercentage: pct, resetsAt: asString(wo.resets_at ?? wo.resetsAt) ?? null }];
+      })
+    : undefined;
   const budget = typeof usagePct === "number" && Number.isFinite(usagePct)
     ? {
         usagePercentage: usagePct,
         resetAt: asString(rawBudget?.reset_at ?? rawBudget?.resetAt) ?? null,
         paygEnabled: Boolean(rawBudget?.payg_enabled ?? rawBudget?.paygEnabled),
+        ...(windows && windows.length > 0 ? { windows } : {}),
       }
     : null;
 

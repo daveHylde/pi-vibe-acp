@@ -29,6 +29,11 @@ function writeQuotaBudget(attestation: VibeAttestation): void {
       resetAt: budget.resetAt ?? null,
       fetchedAt: attestation.checkedAt,
       scopeKey: attestation.scopeKey,
+      windows: budget.windows?.map((w) => ({
+        name: w.name,
+        usagePercentage: w.usagePercentage,
+        resetsAt: w.resetsAt ?? null,
+      })),
     }));
     renameSync(tmp, QUOTA_BUDGET_FILE);
   } catch {}

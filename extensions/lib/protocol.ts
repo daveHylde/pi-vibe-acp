@@ -199,10 +199,17 @@ export interface AcpAccountApiKey {
   accessScope?: string | null;
 }
 
+export interface AcpAccountBudgetWindow {
+  name: string;
+  usagePercentage: number;
+  resetsAt?: string | null;
+}
+
 export interface AcpAccountBudget {
   usagePercentage: number;
   resetAt?: string | null;
   paygEnabled?: boolean;
+  windows?: AcpAccountBudgetWindow[];
 }
 
 export interface AcpAccount {
