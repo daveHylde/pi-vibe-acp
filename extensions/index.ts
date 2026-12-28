@@ -262,6 +262,12 @@ export default function (pi: ExtensionAPI) {
     prewarm(ctx.model);
   });
 
+  // A parked Vibe turn still holds the pre-compaction history; never resume it
+  // into Pi's summarized transcript.
+  pi.on("session_compact", async (_event, ctx) => {
+    await pool.reset(ctx.cwd, ctx.sessionManager?.getSessionId?.());
+  });
+
   pi.on("model_select", async (event, ctx) => {
     activeCwd = ctx.cwd;
     activeSessionId = ctx.sessionManager?.getSessionId?.();

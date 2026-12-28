@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Start a fresh Vibe session after Pi compacts mid-turn. A turn parked on a tool
+  call resumed the old Vibe session with its full history, so context never
+  shrank and Pi compacted again every few tool calls.
+
 ## [0.11.1] - 2026-12-27
 
 - Restore a staged token file Vibe cleared after a rejected refresh, sync token
