@@ -644,9 +644,10 @@ test(
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
     const spawnLog = join(dir, "spawns.log");
+    const branch: Array<Record<string, unknown>> = [];
     const shim = writeAgentShim(dir, "--behavior", "client-tools-once", "--spawn-log", spawnLog);
     await withBin(shim, async () => {
-      const app = await startExtension(dir);
+      const app = await startExtension(dir, { branch });
       await app.useBinary(shim, { PI_VIBE_ACP_CLIENT_TOOLS: "1" });
       try {
         const system = {
@@ -670,6 +671,12 @@ test(
         };
 
         await app.emit({ type: "session_compact" });
+        const latest = branch.filter((entry) => entry.customType === "vibe-acp-session").at(-1);
+        assert.deepEqual(
+          latest?.data,
+          { version: 1, cleared: true },
+          "compaction left the pre-compaction record resumable",
+        );
         const compacted = await app.stream([
           system,
           userMessage("Compacted summary"),

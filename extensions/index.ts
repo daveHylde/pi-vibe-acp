@@ -266,6 +266,13 @@ export default function (pi: ExtensionAPI) {
   // into Pi's summarized transcript.
   pi.on("session_compact", async (_event, ctx) => {
     await pool.reset(ctx.cwd, ctx.sessionManager?.getSessionId?.());
+    // The durable record still describes the pre-compaction conversation; a
+    // restarted Pi session must start from the summary, not resume it only to
+    // discard it on the first turn.
+    if (typeof pi.appendEntry === "function") {
+      pi.appendEntry(VIBE_SESSION_ENTRY, { version: 1, cleared: true } satisfies PersistedVibeSessionRecord);
+    }
+    prewarm(ctx.model);
   });
 
   pi.on("model_select", async (event, ctx) => {
