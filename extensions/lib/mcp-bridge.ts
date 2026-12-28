@@ -176,7 +176,7 @@ export async function startPiMcpBridge(options: StartPiMcpBridgeOptions): Promis
   const advertisedTools = () => [
     ...tools.map((tool) => ({
       name: tool.name,
-      description: `${tool.description} (Pi tool: runs inside Pi with Pi's permissions and rendering. Long calls over ${Math.round(escalateAfterMs / 1000)}s return STILL RUNNING; fetch the result with ${VIBE_POLL_TOOL_NAME}.)`,
+      description: tool.description,
       inputSchema: tool.inputSchema,
     })),
     {

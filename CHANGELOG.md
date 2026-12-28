@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Bridge-only mode runs Vibe with its short built-in `minimal` system prompt,
+  since Pi sends its own instructions.
+- Bridged tool descriptions no longer repeat the polling instructions on every
+  tool. A call that outlasts the wait still returns them.
 - Start a fresh Vibe session after Pi compacts mid-turn. A turn parked on a tool
   call resumed the old Vibe session with its full history, so context never
   shrank and Pi compacted again every few tool calls.
