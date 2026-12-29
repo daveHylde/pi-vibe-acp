@@ -299,6 +299,8 @@ function applyTurnUsage(
  * `AuthContext`, so a change to Pi's auth plumbing cannot break them.
  */
 export type VibeProviderHandle = Provider<typeof VIBE_API_ID> & {
+  /** Chat apis served before the first model discovery. */
+  readonly chatApis: readonly Api[];
   /** Replace the env overlay used by turns and by model discovery. */
   setEnv(env: NodeJS.ProcessEnv | undefined): void;
 };
@@ -799,6 +801,8 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       streamSimple: streamVibe,
     },
   }), {
+    // Pi 1.12 registers an api only from chatApis or listed models; discovery starts empty.
+    chatApis: [VIBE_API_ID],
     setEnv(env: NodeJS.ProcessEnv | undefined) {
       lastProviderEnv = env;
     },

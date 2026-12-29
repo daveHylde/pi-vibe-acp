@@ -374,6 +374,22 @@ test("refreshVibeModelsInRegistry forces a fresh Vibe-only refresh and reports i
   );
 });
 
+test("provider declares its chat API before model discovery", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const { provider } = createVibeRuntime({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    discoverModels: async () => [],
+  });
+  try {
+    assert.deepEqual(provider.getModels(), []);
+    assert.deepEqual(provider.chatApis, [VIBE_API_ID]);
+  } finally {
+    await pool.reset();
+  }
+}));
+
 test("explicit empty model refresh prunes previously discovered models", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
   const freshModel = modelFromDiscovery({

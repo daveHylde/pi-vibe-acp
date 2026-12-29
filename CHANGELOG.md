@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Vibe subagents no longer fail with `No API provider registered for api: vibe-acp`
+  on Pi 1.12: the provider declares its chat api up front, since model discovery
+  starts with an empty catalog.
 - Routine adjustments no longer show a warning: a snapped thinking level, thinking
   blocks left out of a replay, an unsupported Pi override, Vibe's own compaction
   and a truncated tool result. They are still recorded in the session, and
