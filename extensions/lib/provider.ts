@@ -275,12 +275,13 @@ function emptyUsage(): AssistantMessage["usage"] {
 function applyTurnUsage(
   output: AssistantMessage,
   result: VibeProviderTurnResult,
-  messages: readonly Message[],
 ): void {
   const replyEstimate = estimateTokens(output);
-  const occupied = result.contextTokens ?? (result.cancelled
-    ? 0
-    : messages.reduce((sum, message) => sum + estimateTokens(message), replyEstimate));
+  // No gauge and no prior reading (cold start): estimate only the reply.
+  // Estimating the full Pi transcript over-counts — it includes thinking
+  // blocks the bridge strips before sending to Vibe, which triggered
+  // premature compaction at ~151k when Vibe's real context was ~108k.
+  const occupied = result.contextTokens ?? (result.cancelled ? 0 : replyEstimate);
   // Pi uses totalTokens for the meter and input + cacheRead for silent
   // overflow detection. Neither may carry Vibe's multi-call spend. ACP
   // reports only combined occupancy, so estimate the visible reply portion
@@ -682,7 +683,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
             stream.push({ type: "toolcall_start", contentIndex, partial: output });
             stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: output });
           }
-          applyTurnUsage(output, result, context.messages);
+          applyTurnUsage(output, result);
           output.stopReason = "toolUse";
           stream.push({ type: "done", reason: "toolUse", message: output });
           stream.end();
@@ -703,7 +704,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           stream.push({ type: "text_end", contentIndex: idx, content: fallback, partial: output });
         }
 
-        applyTurnUsage(output, result, context.messages);
+        applyTurnUsage(output, result);
 
         if (result.cancelled) {
           output.stopReason = "aborted";
