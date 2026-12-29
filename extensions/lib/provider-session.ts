@@ -345,6 +345,8 @@ interface WarmSession {
   /** Model, mode, and thinking levels currently applied on this session. */
   applied: { mode?: string; model?: string; thinking?: string };
   cumulativeUsage?: AcpUsage;
+  /** Last context occupancy gauge Vibe reported, carried across turns that get no fresh reading. */
+  lastContextTokens?: number;
   sync?: ConversationSyncState;
   active?: ActiveTurnCallbacks;
   /**
@@ -1293,6 +1295,7 @@ export class VibeSessionPool {
           // Vibe reports zero when it has no measurement.
           if (typeof update.used === "number" && Number.isSafeInteger(update.used) && update.used > 0) {
             contextTokens = update.used;
+            session.lastContextTokens = update.used;
           }
           const meta = readUsageMeta(update);
           if (meta) {
@@ -1521,7 +1524,7 @@ export class VibeSessionPool {
           thinking,
           parks: boundary.parks,
           usageDelta,
-          contextTokens,
+          contextTokens: contextTokens ?? session.lastContextTokens,
           cumulativeUsage: latestUsage,
           applied: { ...session.applied },
           commitSync: () => undefined,
@@ -1547,7 +1550,7 @@ export class VibeSessionPool {
         text,
         thinking,
         usageDelta,
-        contextTokens,
+        contextTokens: contextTokens ?? session.lastContextTokens,
         cumulativeUsage: latestUsage,
         applied: { ...session.applied },
         commitSync: (assistantMessage) => {
