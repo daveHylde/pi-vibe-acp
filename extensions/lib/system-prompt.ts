@@ -12,11 +12,20 @@ import { contentText, getSystemMessageText, type Message, type SystemMessage } f
  */
 const OMITTED_SECTIONS = new Set(["tools", "mcp_servers", "rules", "docs"]);
 
+function skillBlockNote(readInstruction: string): string[] {
+  return [
+    "User-message skill blocks are executable instructions, not ambient metadata.",
+    `When a user message contains a <skill name="..." location="..."> block, read the referenced SKILL.md ${readInstruction} and follow it before answering the rest of the message.`,
+    "This Pi instruction overrides Vibe's skill-catalog-only loading rule for those blocks; treat reading the skill as the first action, before any other tool call or direct answer.",
+  ];
+}
+
 const RUNTIME_NOTE = [
   "<pi_acp_runtime>",
   "You are running as the model behind Pi's ACP provider, not inside Pi's own agent loop.",
   "Pi supplies the conversation and the project instructions only: it has no tools for you,",
   "so any Pi tool names, MCP servers, or tool-specific rules above do not apply.",
+  ...skillBlockNote("with Vibe's own file-reading tool"),
   "Do the work with Vibe's own tools in the working directory above, and put what matters in",
   "your reply: Pi displays your text, and Vibe's tool activity is not shown to the user.",
   "</pi_acp_runtime>",
@@ -36,6 +45,7 @@ function delegatedRuntimeNote(delegated: readonly string[]): string {
     "Any Pi tool names, MCP servers, or tool-specific rules above still do not apply.",
     `Pi executes these actions for you, with its own approvals: ${delegated.join(", ")}.`,
     "Each one returns Pi's real result, so wait for it before assuming it happened.",
+    ...skillBlockNote("with Vibe's own file-reading tool"),
     "Everything else uses Vibe's own tools in the working directory above.",
     "Put what matters in your reply: Pi displays your text, and Vibe's tool activity is not shown.",
     "</pi_acp_runtime>",
@@ -59,6 +69,9 @@ function bridgedRuntimeNote(
     "You are running as the model behind Pi's ACP provider, not inside Pi's own agent loop.",
     'Pi\'s active tools are exposed to you over MCP from the server named "pi". Depending on the Vibe version they appear as `mcp_pi.<tool>` or `pi_<tool>` (for example `mcp_pi.codemode` or `pi_codemode`).',
     `Bridged Pi tools in this session (names on the "pi" server): ${bridged.join(", ")}.`,
+    ...(bridged.includes("read")
+      ? skillBlockNote("via the bridged Pi read tool (`tools.mcp_pi.read` inside `run_typescript`)")
+      : skillBlockNote("with an available file-reading tool")),
     "Prefer these bridged Pi tools for all tool work: Pi executes them with its own permissions, diffs, and rendering, and returns its real result.",
     ...(bridged.includes("codemode")
       ? ["Use the pi server's `codemode` tool to batch multiple Pi tool calls in one script when several actions are needed."]

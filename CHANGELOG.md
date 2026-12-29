@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remove Vibe's stock harness guidance from provider workers and make Pi
+  user-message skill blocks explicitly override Vibe's skill-loading rules.
 - Vibe subagents no longer fail with `No API provider registered for api: vibe-acp`
   on Pi 1.12: the provider declares its chat api up front, since model discovery
   starts with an empty catalog.

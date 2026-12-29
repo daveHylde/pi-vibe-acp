@@ -146,6 +146,12 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   settings, so nothing is written to your `~/.vibe` config. Disable with
   `/vibe bridge-only off` or `PI_VIBE_ACP_BRIDGE_ONLY=0`. Requires the bridge
   on.
+- **Pi prompt precedence**: provider workers set
+  `VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT=true`, omitting Vibe's stock
+  harness guidance and packaged self-help plugins. Provider prompts also make
+  user-message Pi skill blocks executable instructions loaded with an available
+  file-reading tool (Pi's bridged `read` when present), ahead of Vibe's
+  skill-catalog rule.
 - **Vibe's own tool loop (bridge off or bridge-only off)**: without the bridge,
   Vibe decides and executes tool work with its own tools, so Pi's tool
   inventory is not forwarded. Pi sends the project instructions (AGENTS.md,
