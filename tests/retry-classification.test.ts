@@ -220,6 +220,46 @@ test("a dispatched failure keeps a final cause and replaces a retryable one", ()
   assert.equal(piWouldRetry(timeout.message), false);
 });
 
+test("a dispatched rate limit names its cause without inviting a replay", () => {
+  const limited = new AcpError("Rate limit exceeded for mistral (model: x).", -31001);
+  // Control: Vibe's own wording is what Pi replays, so it cannot be forwarded.
+  assert.equal(piWouldRetry(limited.message), true);
+  const explained = explainTurnError(limited, 0, { dispatched: true });
+  assert.match(explained.message, /request limit/i);
+  assert.match(explained.message, /not retried automatically/i);
+  assert.equal(piWouldRetry(explained.message), false, explained.message);
+
+  // An exhausted allowance shares the code, but waiting a moment does not fix it.
+  const exhausted = new AcpError("Rate limit: weekly usage reached", -31001, { reason: "usage_limit" });
+  assert.equal(piWouldRetry(exhausted.message), true);
+  const spent = explainTurnError(exhausted, 0, { dispatched: true });
+  assert.match(spent.message, /allowance/i);
+  assert.equal(piWouldRetry(spent.message), false, spent.message);
+
+  // Before dispatch Pi may still retry it.
+  assert.equal(explainTurnError(limited, 0).message, limited.message);
+});
+
+test("a rate limit reported by the agent reaches the user", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    args: [FAKE_AGENT, "--behavior", "rate-limited"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+  try {
+    const failed = failedMessage(await collectEvents(
+      provider.streamSimple!(fakeModel(), transcript([userMessage("Clean up the build")])),
+    ));
+    assert.match(failed.errorMessage!, /request limit/i);
+    assert.equal(piWouldRetry(failed.errorMessage!), false);
+  } finally {
+    await pool.reset();
+  }
+}));
+
 test("a post-dispatch drop with zero updates reaches Pi as final and is not replayed", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
   const reportPath = join(dir, "report.json");

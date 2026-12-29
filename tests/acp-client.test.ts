@@ -49,7 +49,31 @@ test("parseAgentVersion and detectAgentVersion read vibe-acp's --version output"
     });
     assert.equal(version, "3.2.9");
   } finally {
-    agent.cleanup();
+    await agent.cleanup();
+  }
+});
+
+test("an aborted version wait ends at once while another caller keeps the probe alive", async () => {
+  const agent = fakeAgent();
+  const options = {
+    command: agent.command,
+    args: [...agent.args, "--version-delay", "800"],
+    cwd: agent.dir,
+  };
+  try {
+    const controller = new AbortController();
+    const started = Date.now();
+    const aborted = detectAgentVersion(options, controller.signal);
+    const shared = detectAgentVersion(options);
+    setTimeout(() => controller.abort(), 50);
+    await assert.rejects(aborted, AcpAbortError);
+    assert.ok(Date.now() - started < 400, "the aborted wait kept waiting for the probe");
+    // The probe kept running for the caller that did not abort, and is cached.
+    assert.equal(await shared, "3.1.4-fake");
+    assert.ok(Date.now() - started >= 600, "the shared probe was cancelled too");
+    assert.equal(await detectAgentVersion(options), "3.1.4-fake");
+  } finally {
+    await agent.cleanup();
   }
 });
 
@@ -97,7 +121,7 @@ test("survives unusable stdout lines and still answers", async () => {
   }
 
   assert.equal(agent.report().behavior, "garbage");
-  agent.cleanup();
+  await agent.cleanup();
 });
 
 for (const fill of ["a", "雪"]) {
@@ -121,7 +145,7 @@ for (const fill of ["a", "雪"]) {
       await waitFor(() => closed, "the worker to close after an oversized frame");
     } finally {
       await client.dispose();
-      agent.cleanup();
+      await agent.cleanup();
     }
   });
 }
@@ -143,7 +167,7 @@ test("accepts an exact-limit ACP frame with UTF-8 split across chunks", async ()
     assert.equal((await pending).text, text);
   } finally {
     await client.dispose();
-    agent.cleanup();
+    await agent.cleanup();
   }
 });
 
@@ -163,7 +187,7 @@ test("times out with the method name instead of hanging", async () => {
   } finally {
     await client.dispose();
   }
-  agent.cleanup();
+  await agent.cleanup();
 });
 
 test("rejects in-flight requests when the agent dies, keeping stderr", async () => {
@@ -180,7 +204,7 @@ test("rejects in-flight requests when the agent dies, keeping stderr", async () 
   } finally {
     await client.dispose();
   }
-  agent.cleanup();
+  await agent.cleanup();
 });
 
 test("refuses client methods it never advertised", async () => {
@@ -204,7 +228,7 @@ test("refuses client methods it never advertised", async () => {
   assert.equal(report.unexpectedClientMethods.length, 1);
   assert.equal(report.unexpectedClientMethods[0].method, "fs/read_text_file");
   assert.equal(report.unexpectedClientMethods[0].error?.code, -32601);
-  agent.cleanup();
+  await agent.cleanup();
 });
 
 test("dispose terminates an agent that never answers", async () => {
@@ -216,7 +240,7 @@ test("dispose terminates an agent that never answers", async () => {
 
   assert.ok(elapsed < 10_000, `dispose took ${elapsed}ms`);
   await assert.rejects(client.request("initialize", {}), /connection is closed/);
-  agent.cleanup();
+  await agent.cleanup();
 });
 
 test("session/close counts as advertised only when its capability is an object", () => {
@@ -266,7 +290,7 @@ test("an abort waits out a real grace window instead of giving up at once", asyn
 
   await assert.rejects(pending, /cancelled|disposed|agent exited/);
   assert.equal(agent.report().cancelReceived, true);
-  agent.cleanup();
+  await agent.cleanup();
 });
 
 test("a turn deadline cannot interrupt the cancellation grace window", async (t) => {
@@ -293,7 +317,7 @@ test("a request after dispose fails instead of writing to a dead pipe", async ()
   const client = connect(agent);
   await client.dispose();
   await assert.rejects(client.request("session/new", {}), /connection is closed/);
-  agent.cleanup();
+  await agent.cleanup();
 });
 
 test("session/prompt resets its inactivity deadline on session/update notifications", async (t) => {
@@ -402,10 +426,10 @@ test("a configured wall-clock ceiling stops a chatty prompt below the default", 
   const agent = fakeAgent("keepalive-updates");
   const previous = process.env[PROMPT_MAX_TIMEOUT_ENV];
   process.env[PROMPT_MAX_TIMEOUT_ENV] = "250";
-  t.after(() => {
+  t.after(async () => {
     if (previous === undefined) delete process.env[PROMPT_MAX_TIMEOUT_ENV];
     else process.env[PROMPT_MAX_TIMEOUT_ENV] = previous;
-    agent.cleanup();
+    await agent.cleanup();
   });
   const client = connect(agent);
   try {

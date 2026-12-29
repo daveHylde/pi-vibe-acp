@@ -21,7 +21,7 @@ function spawnSpec(agent: FakeAgent) {
 async function cleanupAgent(agent: FakeAgent): Promise<void> {
   // Windows cannot remove the working directory while the child is alive.
   await flushVibeTeardowns();
-  agent.cleanup();
+  await agent.cleanup();
 }
 
 /**
@@ -343,6 +343,27 @@ test("cancelling during startup reports a cancelled run, not a timeout", async (
   // No cancel notification exists for initialize, so the default 5s grace window
   // must not apply: the abort lands at once and only teardown remains.
   assert.ok(Date.now() - startedAt < 2_000, "startup abort waited out a grace window");
+  await cleanupAgent(agent);
+});
+
+test("cancelling while the agent version is probed reports a cancelled run at once", async () => {
+  const agent = fakeAgent("hang-init");
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const run = runVibeTask({
+    cwd: agent.dir,
+    prompt: "anything",
+    command: agent.command,
+    args: [...agent.args, "--version-delay", "2500"],
+    signal: controller.signal,
+  });
+
+  setTimeout(() => controller.abort(), 100);
+  const result = await run;
+
+  assert.equal(result.cancelled, true);
+  assert.equal(result.stopReason, "cancelled");
+  assert.ok(Date.now() - startedAt < 1_000, "startup abort waited for the version probe");
   await cleanupAgent(agent);
 });
 

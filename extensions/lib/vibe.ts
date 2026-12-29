@@ -3,6 +3,7 @@ import { readSessionAttestation, type VibeAttestation } from "./account.js";
 import {
   AcpAbortError,
   AcpClient,
+  AcpError,
   AcpTimeoutError,
   detectAgentVersion,
   PROMPT_MAX_TIMEOUT_ENV,
@@ -249,12 +250,15 @@ export async function runVibeTask(options: VibeRunOptions): Promise<VibeRunResul
   try {
     // Already cancelled: report it without starting an agent just to kill it.
     if (options.signal?.aborted) throw new AcpAbortError("initialize");
-    const version = await detectAgentVersion({
-      command: options.command,
-      args: options.args,
-      cwd: options.cwd,
-      env: options.env,
-    });
+    const version = await detectAgentVersion(
+      {
+        command: options.command,
+        args: options.args,
+        cwd: options.cwd,
+        env: options.env,
+      },
+      options.signal,
+    );
     if (options.signal?.aborted) throw new AcpAbortError("initialize");
     stagedHome = openVibeHome({ env: options.env, shareSessions: true, version });
     const stagedEnv = buildStagedVibeEnv({
@@ -779,14 +783,29 @@ const NOT_REPLAYED_NOTE =
   "the agent may already have run its own tools, and a replay would repeat that work. " +
   "Check the reply above, and ask again if it is incomplete.";
 
+/** Vibe's ACP code for a rate limit and for an exhausted allowance. */
+const VIBE_LIMITED_CODE = -31001;
+
+/** Name a limit Vibe reported, in words Pi does not read as transient. */
+function describeLimit(error: unknown): string | undefined {
+  if (!(error instanceof AcpError) || error.code !== VIBE_LIMITED_CODE) return undefined;
+  const reason = (error.data as { reason?: unknown } | null | undefined)?.reason;
+  return reason === "usage_limit"
+    ? "Your Vibe allowance is used up; /vibe status shows when it resets."
+    : "Mistral's request limit was reached; wait a moment before asking again.";
+}
+
 /**
  * The fallback for a turn that failed after its prompt was sent.
  *
  * The text is fixed apart from how long the agent had been quiet: `stage` and
  * the underlying error are both untrusted strings that can carry a retryable
- * word, and this message only refuses a replay if Pi reads it that way.
+ * word, and this message only refuses a replay if Pi reads it that way. A limit
+ * is named from its error code, which carries no text.
  */
-function alreadyDispatched(context: TurnErrorContext): string {
+function alreadyDispatched(error: unknown, context: TurnErrorContext): string {
+  const limit = describeLimit(error);
+  if (limit) return `${limit} ${NOT_REPLAYED_NOTE}`;
   const quiet =
     context.silentMs !== undefined && context.silentMs > 0
       ? ` after ${formatSilence(context.silentMs)} without an update from the agent`
@@ -867,7 +886,7 @@ export function explainTurnError(
     return alreadyExplained ? error : new VibeAcpError(message);
   }
   const explained = `${message} ${NOT_REPLAYED_NOTE}`;
-  return new VibeAcpError(piRetriesFailure(explained) ? alreadyDispatched(context) : explained);
+  return new VibeAcpError(piRetriesFailure(explained) ? alreadyDispatched(error, context) : explained);
 }
 
 /** Tracks one-shot agents through session close and process disposal. */

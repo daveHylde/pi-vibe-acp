@@ -22,6 +22,10 @@ const reportPath = flag("--report");
 // and shared-home version-gating tests.
 const agentVersion = flag("--agent-version") ?? "3.1.4-fake";
 if (argv.includes("--version") || argv.includes("-v")) {
+  // A slow version probe, so a caller can observe cancellation during startup.
+  // Suspend module evaluation: the stdio reader below would exit on a closed
+  // stdin (which the probe uses) before the delay elapsed.
+  await new Promise((resolve) => setTimeout(resolve, Number(flag("--version-delay") ?? 0)));
   process.stdout.write(`vibe-acp ${agentVersion}\n`);
   process.exit(0);
 }
@@ -893,6 +897,16 @@ function handlePrompt(message) {
       _meta: { checkpoint_kind: "compaction" },
     });
     slowTimer = setTimeout(() => finishTurn(message.id, sessionId), 30_000);
+    return;
+  }
+
+  if (behavior === "rate-limited") {
+    // Vibe 3.2.9's RateLimitError, sent after it accepted the prompt.
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      error: { code: -31001, message: "Rate limit exceeded for mistral (model: fake-one)." },
+    });
     return;
   }
 
