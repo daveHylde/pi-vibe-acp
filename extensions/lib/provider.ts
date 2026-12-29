@@ -620,19 +620,21 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       };
 
       const turnStartedAt = Date.now();
-      const cwd = deps.getCwd();
-      const sessionId = options?.sessionId ?? deps.getSessionId?.();
-      // A request with no id of its own comes from an extension asking the model
-      // something on the side. In the Pi session's worker it would not continue
-      // the transcript, so it would replace that worker, and the next real turn
-      // would replay every tool result in full, which can overflow the model.
-      const sideRequestId =
-        options?.sessionId === undefined && sessionId !== undefined
-          ? `side-request:${randomUUID()}`
-          : undefined;
+      let cwd: string | undefined;
+      let sideRequestId: string | undefined;
       try {
         stream.push({ type: "start", partial: output });
 
+        cwd = deps.getCwd();
+        const sessionId = options?.sessionId ?? deps.getSessionId?.();
+        // A request with no id of its own comes from an extension asking the model
+        // something on the side. In the Pi session's worker it would not continue
+        // the transcript, so it would replace that worker, and the next real turn
+        // would replay every tool result in full, which can overflow the model.
+        sideRequestId =
+          options?.sessionId === undefined && sessionId !== undefined
+            ? `side-request:${randomUUID()}`
+            : undefined;
         const runtime = resolveRuntime(model, options);
         debugLog("turn.start", { model: model.id, thinking: runtime.thinking });
         const { env, hasUI, permission, mode, thinking, bridgeOnly } = runtime;
@@ -797,7 +799,9 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         clearDeltaTimer();
         pendingDelta = undefined;
         dialogLifetime.abort();
-        if (sideRequestId !== undefined) void deps.pool.reset(cwd, sideRequestId);
+        if (sideRequestId !== undefined && cwd !== undefined) {
+          void deps.pool.reset(cwd, sideRequestId);
+        }
       }
     })();
 
