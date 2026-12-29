@@ -1,0 +1,8 @@
+{
+  "pibbi": {
+    "verifyGate": {
+      "check": "npm run gate && npm run check:release-notes",
+      "checkTimeoutMinutes": 10
+    }
+  }
+}
