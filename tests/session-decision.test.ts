@@ -464,7 +464,8 @@ function writeAgentShim(dir: string, ...extra: string[]): string {
 interface ExtensionHarness {
   /** Resolve provider auth against a binary, as the host does on selection. */
   useBinary: (bin: string, env?: Record<string, string>) => Promise<void>;
-  stream: (messages: Message[], turnSessionId?: string) => Promise<AssistantMessageEvent>;
+  /** Run a turn under the Pi session's id, another one, or none (`null`). */
+  stream: (messages: Message[], turnSessionId?: string | null) => Promise<AssistantMessageEvent>;
   modelSelect: (provider: string) => Promise<void>;
   /** Fire Pi's `session_tree`, optionally under another Pi session id. */
   tree: (nextSessionId?: string) => Promise<void>;
@@ -542,11 +543,11 @@ async function startExtension(
     async useBinary(bin, env = {}) {
       provider!.setEnv({ ...env, VIBE_ACP_BIN: bin });
     },
-    async stream(messages, turnSessionId) {
+    async stream(messages, turnSessionId = sessionId) {
       const stream = provider!.streamSimple!(
         model,
         { messages } as TranscriptContext,
-        turnSessionId === undefined ? undefined : { sessionId: turnSessionId },
+        turnSessionId === null ? undefined : { sessionId: turnSessionId },
       );
       let last: AssistantMessageEvent | undefined;
       for await (const event of stream) last = event;
@@ -639,6 +640,43 @@ test(
       }
       const { prompts } = JSON.parse(readFileSync(reportPath, "utf8")) as { prompts: string[] };
       assert.deepEqual(prompts.slice(1), ["User:\ntyped steering\n\nUser:\nextension steering"]);
+    });
+  }),
+);
+
+test(
+  "a request without a session id leaves the Pi session's warm Vibe session alone",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const spawnLog = join(dir, "spawns.log");
+    const branch: Array<Record<string, unknown>> = [];
+    const shim = writeAgentShim(dir, "--behavior", "provider-multi", "--spawn-log", spawnLog);
+    await withBin(shim, async () => {
+      const app = await startExtension(dir, { branch });
+      await app.useBinary(shim);
+      const persisted = () => branch.filter((entry) => entry.customType === "vibe-acp-session").length;
+      try {
+        const first = await app.stream([userMessage("First question")]);
+        assert.ok(first.type === "done", JSON.stringify(first));
+        assert.equal(persisted(), 1);
+
+        // What an extension sends when it asks the model something of its own.
+        const side = await app.stream([userMessage("Name this task")], null);
+        assert.ok(side.type === "done", JSON.stringify(side));
+        assert.equal(spawnCount(spawnLog), 2, "the side request ran in the Pi session's worker");
+        assert.equal(persisted(), 1, "the side request replaced the Pi session's resume point");
+
+        const second = await app.stream([
+          userMessage("First question"),
+          first.message,
+          userMessage("Second question"),
+        ]);
+        assert.ok(second.type === "done", JSON.stringify(second));
+        assert.equal(spawnCount(spawnLog), 2, "the side request made the next turn replay the conversation");
+        assert.match(JSON.stringify(second.message.content), /reply 2:/);
+      } finally {
+        await app.shutdown();
+      }
     });
   }),
 );

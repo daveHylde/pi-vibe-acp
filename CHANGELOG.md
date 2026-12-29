@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Run a model request that carries no Pi session id, such as an extension naming
+  the task, in a Vibe session of its own that closes afterwards. It used to
+  replace the conversation's warm Vibe session, so the next prompt replayed every
+  tool result in full and could overflow the context window.
+
 ## [0.12.0] - 2026-12-29
 
 - Show Vibe's model-request retries in the status line (`vibe · retry 1 ·
