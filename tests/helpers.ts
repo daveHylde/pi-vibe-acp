@@ -111,7 +111,8 @@ export function fakeAgent(behavior: FakeBehavior = "normal"): FakeAgent {
     args: [FAKE_AGENT, "--behavior", behavior, "--report", reportPath],
     dir,
     report: () => JSON.parse(readFileSync(reportPath, "utf8")) as FakeReport,
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    // A cancelled probe child may take a moment to release its cwd on Windows.
+    cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
   };
 }
 

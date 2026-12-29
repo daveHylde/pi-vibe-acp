@@ -124,7 +124,17 @@ export function resolveCommand(command?: string): string {
 }
 
 const VERSION_PROBE_TIMEOUT_MS = 3_000;
-const versionProbes = new Map<string, Promise<string | undefined>>();
+
+/** One in-flight `--version` probe, shared by every caller asking for it. */
+interface VersionProbe {
+  promise: Promise<string | undefined>;
+  /** Callers still awaiting this probe. */
+  waiting: number;
+  /** Abort the child once no caller is waiting on it. */
+  cancel(): void;
+}
+
+const versionProbes = new Map<string, VersionProbe>();
 
 /** Parse a semver-looking agent version from `--version` output. */
 export function parseAgentVersion(output: string | undefined): string | undefined {
@@ -137,8 +147,8 @@ export function parseAgentVersion(output: string | undefined): string | undefine
  * Ask the agent binary for its version (`--version`), cached per command,
  * arguments, and PATH. Never throws: an unknown or old agent reports
  * `undefined`, and callers fall back to the conservative staged home. With a
- * signal, the wait ends on abort while the shared probe keeps running for
- * whoever asks next.
+ * signal, the wait ends on abort; the probe keeps running for any other caller
+ * waiting on it, and stops once nobody is left waiting.
  *
  * The version decides whether ACP model/thinking changes are session-scoped
  * (Vibe 3.2.5+), so it must be known before choosing a VIBE_HOME.
@@ -152,48 +162,64 @@ export function detectAgentVersion(
   },
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const probe = probeAgentVersion(options);
-  if (!signal) return probe;
-  if (signal.aborted) return Promise.reject(new AcpAbortError("initialize"));
+  if (signal?.aborted) return Promise.reject(new AcpAbortError("initialize"));
+  const probe = startVersionProbe(options);
+  probe.waiting += 1;
+  if (!signal) {
+    return probe.promise.finally(() => {
+      probe.waiting -= 1;
+    });
+  }
   return new Promise((resolve, reject) => {
-    const onAbort = (): void => reject(new AcpAbortError("initialize"));
+    let done = false;
+    const leave = (): void => {
+      if (done) return;
+      done = true;
+      signal.removeEventListener("abort", onAbort);
+      probe.waiting -= 1;
+      if (probe.waiting === 0) probe.cancel();
+    };
+    const onAbort = (): void => {
+      leave();
+      reject(new AcpAbortError("initialize"));
+    };
     signal.addEventListener("abort", onAbort, { once: true });
-    probe.then(
+    probe.promise.then(
       (version) => {
-        signal.removeEventListener("abort", onAbort);
+        leave();
         resolve(version);
       },
       (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
+        leave();
         reject(error);
       },
     );
   });
 }
 
-function probeAgentVersion(options: {
+function startVersionProbe(options: {
   command?: string;
   args?: string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-}): Promise<string | undefined> {
+}): VersionProbe {
   const command = resolveCommand(options.command);
   const args = [...(options.args ?? []), "--version"];
   const env = options.env ?? process.env;
   const key = JSON.stringify([command, options.args ?? [], readEnvVar(env, "PATH") ?? null]);
   const cached = versionProbes.get(key);
   if (cached) return cached;
-  const probe = new Promise<string | undefined>((resolve) => {
-    let settled = false;
-    let stdout = "";
-    let timer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+  let stdout = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let child: ReturnType<typeof spawn> | undefined;
+  const promise = new Promise<string | undefined>((resolve) => {
     const finish = (value?: string): void => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       resolve(value);
     };
-    let child: ReturnType<typeof spawn>;
     try {
       child = spawn(command, args, {
         cwd: options.cwd,
@@ -205,7 +231,7 @@ function probeAgentVersion(options: {
       return;
     }
     timer = setTimeout(() => {
-      child.kill();
+      child?.kill();
       finish(undefined);
     }, VERSION_PROBE_TIMEOUT_MS);
     timer.unref?.();
@@ -217,6 +243,16 @@ function probeAgentVersion(options: {
       finish(code === 0 ? parseAgentVersion(stdout) : undefined);
     });
   });
+  const probe: VersionProbe = {
+    promise,
+    waiting: 0,
+    cancel() {
+      if (settled) return;
+      child?.kill();
+      // A later caller must not join a probe that was cancelled.
+      if (versionProbes.get(key) === probe) versionProbes.delete(key);
+    },
+  };
   versionProbes.set(key, probe);
   return probe;
 }

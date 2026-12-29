@@ -44,7 +44,8 @@ function withTempDir(fn: (dir: string) => Promise<void> | void) {
     try {
       await fn(dir);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      // A cancelled probe child may take a moment to release its cwd on Windows.
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   };
 }

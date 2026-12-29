@@ -53,21 +53,24 @@ test("parseAgentVersion and detectAgentVersion read vibe-acp's --version output"
   }
 });
 
-test("an aborted version wait ends at once while the shared probe stays cached", async () => {
+test("an aborted version wait ends at once while another caller keeps the probe alive", async () => {
   const agent = fakeAgent();
   const options = {
     command: agent.command,
-    args: [...agent.args, "--version-delay", "1000"],
+    args: [...agent.args, "--version-delay", "800"],
     cwd: agent.dir,
   };
   try {
     const controller = new AbortController();
     const started = Date.now();
-    const waiting = detectAgentVersion(options, controller.signal);
+    const aborted = detectAgentVersion(options, controller.signal);
+    const shared = detectAgentVersion(options);
     setTimeout(() => controller.abort(), 50);
-    await assert.rejects(waiting, AcpAbortError);
-    assert.ok(Date.now() - started < 500, "the aborted wait kept waiting for the probe");
-    // Another caller still gets the version from the probe that kept running.
+    await assert.rejects(aborted, AcpAbortError);
+    assert.ok(Date.now() - started < 400, "the aborted wait kept waiting for the probe");
+    // The probe kept running for the caller that did not abort, and is cached.
+    assert.equal(await shared, "3.1.4-fake");
+    assert.ok(Date.now() - started >= 600, "the shared probe was cancelled too");
     assert.equal(await detectAgentVersion(options), "3.1.4-fake");
   } finally {
     agent.cleanup();
