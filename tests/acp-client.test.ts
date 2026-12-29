@@ -77,6 +77,27 @@ test("an aborted version wait ends at once while another caller keeps the probe 
   }
 });
 
+test("forwards valid _session/retrying notifications and ignores malformed ones", async (t) => {
+  const agent = fakeAgent("provider-retry");
+  t.after(() => agent.cleanup());
+  const retries: Array<{ sessionId: string; category: string; detail: string }> = [];
+  const client = connect(agent, {
+    onSessionRetrying: (retry) => retries.push(retry),
+  });
+  try {
+    const session = await client.newSession(agent.dir);
+    const prompt = await client.prompt(session.sessionId, "retry once");
+    assert.equal(prompt.stopReason, "end_turn");
+  } finally {
+    await client.dispose();
+  }
+  assert.deepEqual(retries, [
+    { sessionId: "another-session", category: "rate_limited", detail: "Rate limit reached" },
+    { sessionId: agent.report().newSessionIds[0], category: "rate_limited", detail: "Rate limit reached" },
+    { sessionId: agent.report().newSessionIds[0], category: "rate_limited", detail: "Rate limit reached" },
+  ]);
+});
+
 test("session/prompt sends inline image data and MIME types when advertised", async (t) => {
   const agent = fakeAgent("normal");
   agent.args.push("--image-capability", "true");

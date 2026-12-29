@@ -68,21 +68,47 @@ export function buildAccountScope(
  */
 export function scopeFingerprint(scope: VibeAccountScope | undefined): string | undefined {
   if (!scope) return undefined;
-  const hasIdentity = Boolean(
-    scope.accountId ||
-      scope.workspaceId ||
-      scope.organizationId ||
-      scope.customDomain ||
-      scope.apiKeyPreview,
+  const stable = [
+    scope.accountId || null,
+    scope.workspaceId || null,
+    scope.organizationId || null,
+    scope.customDomain || null,
+  ];
+  const hasStable = stable.some((value) => value !== null);
+  const apiKeyPreview = hasStable ? null : scope.apiKeyPreview || null;
+  if (!hasStable && !apiKeyPreview) return undefined;
+  return JSON.stringify([...stable, apiKeyPreview]);
+}
+
+interface NormalizedScopeKey {
+  key: string;
+  stable: boolean;
+}
+
+function normalizeScopeKey(key: string): NormalizedScopeKey | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(key) as unknown;
+  } catch {
+    return undefined;
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length !== 5 ||
+    !parsed.every((value) => value === null || typeof value === "string")
+  ) {
+    return undefined;
+  }
+  const fields = parsed.map((value) =>
+    typeof value === "string" && value.length > 0 ? value : null,
   );
-  if (!hasIdentity) return undefined;
-  return JSON.stringify([
-    scope.accountId ?? null,
-    scope.workspaceId ?? null,
-    scope.organizationId ?? null,
-    scope.customDomain ?? null,
-    scope.apiKeyPreview ?? null,
-  ]);
+  const stable = fields.slice(0, 4);
+  const hasStable = stable.some((value) => value !== null);
+  const apiKeyPreview = hasStable ? null : (fields[4] ?? null);
+  return {
+    key: JSON.stringify([...stable, apiKeyPreview]),
+    stable: hasStable,
+  };
 }
 
 export function describeScope(scope: VibeAccountScope | undefined): string {
@@ -102,7 +128,15 @@ export function describeScope(scope: VibeAccountScope | undefined): string {
 }
 
 export function scopesConflict(expectedKey: string | undefined, currentKey: string | undefined): boolean {
-  return Boolean(expectedKey && currentKey && expectedKey !== currentKey);
+  if (!expectedKey || !currentKey) return false;
+  const expected = normalizeScopeKey(expectedKey);
+  const current = normalizeScopeKey(currentKey);
+  if (!expected || !current) return expectedKey !== currentKey;
+  // A fallback-only fresh read is partial, so retain a stable expected scope.
+  if (expected.stable && !current.stable) return false;
+  // A stable identity cannot be matched to an earlier fallback-only key.
+  if (!expected.stable && current.stable) return true;
+  return expected.key !== current.key;
 }
 
 /**
@@ -115,7 +149,17 @@ export function retainKnownScope(
   previous: VibeAttestation | undefined,
   fresh: VibeAttestation,
 ): VibeAttestation {
-  if (!previous || fresh.scopeKey !== undefined) return fresh;
+  if (!previous) return fresh;
+  const previousKey = previous.scopeKey ? normalizeScopeKey(previous.scopeKey) : undefined;
+  const freshKey = fresh.scopeKey ? normalizeScopeKey(fresh.scopeKey) : undefined;
+  if (previousKey?.stable && freshKey && !freshKey.stable) {
+    return {
+      ...fresh,
+      ...(previous.scope ? { scope: previous.scope } : {}),
+      ...(previous.scopeKey ? { scopeKey: previous.scopeKey } : {}),
+    };
+  }
+  if (fresh.scopeKey !== undefined) return fresh;
   if (!fresh.supported) return previous;
   return {
     ...fresh,
@@ -191,6 +235,14 @@ function formatResetDate(resetAt: string | null | undefined): string | undefined
   return `${parsed.getUTCDate()} ${MONTHS[parsed.getUTCMonth()]} ${parsed.getUTCFullYear()}`;
 }
 
+function formatResetDateTime(resetAt: string | null | undefined): string | undefined {
+  if (!resetAt) return undefined;
+  const parsed = new Date(resetAt);
+  if (Number.isNaN(parsed.getTime())) return undefined;
+  const time = `${String(parsed.getUTCHours()).padStart(2, "0")}:${String(parsed.getUTCMinutes()).padStart(2, "0")}`;
+  return `${formatResetDate(resetAt)} ${time} UTC`;
+}
+
 /** Format human-readable account, workspace, plan, and budget lines for `/vibe status`. */
 export function formatAccountStatusLines(attestation: VibeAttestation | undefined): string[] {
   if (!attestation?.supported) return [];
@@ -225,6 +277,19 @@ export function formatAccountStatusLines(attestation: VibeAttestation | undefine
             : undefined,
       ].filter(Boolean);
       lines.push(`plan: ${planLabel ? `${planLabel} · ` : ""}${budgetParts.join(" · ")}`);
+      for (const window of account.budget.windows ?? []) {
+        const used = Math.round(window.usagePercentage);
+        const reset = formatResetDateTime(window.resetsAt);
+        if (!reset && window.usagePercentage <= 0) {
+          lines.push(`${window.name}: starts with your next request`);
+          continue;
+        }
+        const windowParts = [`${used}% used${reset ? `, resets on ${reset}` : ""}`];
+        if (window.usagePercentage >= FULL_ALLOWANCE_PERCENT && !account.budget.paygEnabled) {
+          windowParts.push("paused until reset");
+        }
+        lines.push(`${window.name}: ${windowParts.join(" · ")}`);
+      }
     } else if (planLabel) {
       lines.push(`plan: ${planLabel}`);
     }

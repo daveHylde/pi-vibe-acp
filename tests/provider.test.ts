@@ -1012,6 +1012,38 @@ test("image delivery follows the model confirmed by configuration, not the reque
   );
 }));
 
+test("provider shows each Vibe retry in the status line", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const statuses: Array<string | undefined> = [];
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    ui: { hasUI: () => false, setStatus: (_key, text) => statuses.push(text) },
+    args: [FAKE_AGENT, "--behavior", "provider-retry"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+  try {
+    const events = await collectEvents(
+      provider.streamSimple!(fakeModel(), transcript([userMessage("Retry")])),
+    );
+    const done = events.at(-1);
+    assert.equal(done?.type, "done");
+    assert.deepEqual(
+      statuses.filter((status) => status?.includes("retry")),
+      [
+        "vibe · retry 1 · rate limited · Rate limit reached",
+        "vibe · retry 2 · rate limited · Rate limit reached",
+      ],
+    );
+    assert.equal(statuses.at(-1), undefined);
+    const message = (done as Extract<AssistantMessageEvent, { type: "done" }>).message;
+    assert.doesNotMatch(JSON.stringify(message.content), /Rate limit/);
+  } finally {
+    await pool.reset();
+  }
+}));
+
 test("provider coalesces a burst of small deltas without losing text", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
   const statuses: Array<string | undefined> = [];

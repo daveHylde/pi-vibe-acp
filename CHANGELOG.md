@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-29
+
+- Show Vibe's model-request retries in the status line (`vibe · retry 1 ·
+  ...`). Thanks to @andornaut.
+- Match accounts by stable IDs first and keep a known scope when a fresh read
+  is partial, so rotating an API key or a failed lookup no longer looks like an
+  account change. Thanks to @andornaut.
+- Show Vibe's weekly allowance window in `/vibe status`. Thanks to @daveHylde.
+- Keep the original Vibe error as the cause of a failed `vibe` tool call.
+  Thanks to @daveHylde.
+- Make `cache:report` exit with an error on unreadable or malformed inputs
+  instead of silently undercounting. Thanks to @andornaut.
+
 ## [0.11.4] - 2026-12-29
 
 - Keep a turn in the Pi session that owns it when an in-process subagent loads

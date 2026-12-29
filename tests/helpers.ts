@@ -52,7 +52,8 @@ export type FakeBehavior =
   | "provider-split-usage"
   | "provider-carry-gauge"
   | "provider-carried-cancel"
-  | "provider-burst";
+  | "provider-burst"
+  | "provider-retry";
 
 export interface FakeAgent {
   /** Spawn spec: run the fake agent under the test runner's own node. */

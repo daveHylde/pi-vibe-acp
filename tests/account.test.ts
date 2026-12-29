@@ -10,6 +10,7 @@ import {
   formatAccountStatusLines,
   isSignedOut,
   openUrlInBrowser,
+  retainKnownScope,
   runVibeLogin,
   scopeFingerprint,
   scopesConflict,
@@ -71,6 +72,74 @@ test("scopeFingerprint and scopesConflict detect account/workspace changes and i
   assert.match(describeScope(scopeA), /alice@example.com.*Acme.*Acme Corp/);
 });
 
+test("scopeFingerprint ignores API key rotation when stable IDs exist", () => {
+  const scope = {
+    accountId: "user-1",
+    workspaceId: "ws-1",
+    organizationId: "org-1",
+    customDomain: "example.com",
+    apiKeyPreview: "...aaaa",
+  };
+  const key = scopeFingerprint(scope);
+  const rotatedKey = scopeFingerprint({ ...scope, apiKeyPreview: "...bbbb" });
+  const changedKey = scopeFingerprint({ ...scope, workspaceId: "ws-2" });
+  assert.ok(key);
+  assert.ok(rotatedKey);
+  assert.ok(changedKey);
+  assert.equal(key, rotatedKey);
+  assert.equal(scopesConflict(key, rotatedKey), false);
+  assert.equal(scopesConflict(key, changedKey), true);
+});
+
+test("scopesConflict normalizes legacy fingerprints and retains fallback semantics", () => {
+  const legacyKey = JSON.stringify(["user-1", "ws-1", null, null, "...aaaa"]);
+  const currentKey = scopeFingerprint({
+    accountId: "user-1",
+    workspaceId: "ws-1",
+    apiKeyPreview: "...bbbb",
+  });
+  const fallbackA = scopeFingerprint({ apiKeyPreview: "...aaaa" });
+  const fallbackB = scopeFingerprint({ apiKeyPreview: "...bbbb" });
+  assert.ok(currentKey);
+  assert.ok(fallbackA);
+  assert.ok(fallbackB);
+  assert.notEqual(currentKey, legacyKey);
+  assert.equal(scopesConflict(legacyKey, currentKey), false);
+  assert.equal(scopesConflict(currentKey, legacyKey), false);
+  assert.equal(scopesConflict(currentKey, fallbackA), false);
+  assert.equal(scopesConflict(fallbackA, currentKey), true);
+  assert.equal(scopesConflict(fallbackA, fallbackB), true);
+});
+
+test("retainKnownScope keeps a stable scope over a fallback-only attestation", () => {
+  const previousScope = {
+    accountId: "user-1",
+    workspaceId: "ws-1",
+    apiKeyPreview: "...aaaa",
+  };
+  const previousKey = JSON.stringify(["user-1", "ws-1", null, null, "...aaaa"]);
+  const previous: VibeAttestation = {
+    supported: true,
+    scope: previousScope,
+    scopeKey: previousKey,
+    checkedAt: 1,
+  };
+  const freshScope = { apiKeyPreview: "...bbbb" };
+  const fresh: VibeAttestation = {
+    supported: true,
+    scope: freshScope,
+    scopeKey: scopeFingerprint(freshScope),
+    account: { status: "ready" },
+    checkedAt: 2,
+  };
+
+  const retained = retainKnownScope(previous, fresh);
+  assert.equal(retained.scopeKey, previousKey);
+  assert.deepEqual(retained.scope, previousScope);
+  assert.equal(retained.account, fresh.account);
+  assert.equal(retained.checkedAt, fresh.checkedAt);
+});
+
 test("formatAccountStatusLines renders budget, reset date, PAYG, paused, API key, and signed-out states", () => {
   const withBudget: VibeAttestation = {
     supported: true,
@@ -84,7 +153,12 @@ test("formatAccountStatusLines renders budget, reset date, PAYG, paused, API key
     account: {
       status: "ready",
       plan: { kind: "chat", name: "INDIVIDUAL", title: "Pro" },
-      budget: { usagePercentage: 41.6, resetAt: "2027-01-01T00:00:00Z", paygEnabled: true },
+      budget: {
+        usagePercentage: 41.6,
+        resetAt: "2027-01-01T00:00:00Z",
+        paygEnabled: true,
+        windows: [{ name: "week", usagePercentage: 12.4, resetsAt: "2026-12-31T09:00:00Z" }],
+      },
       apiKey: { preview: "...abcd", scope: "vibe", accessScope: "personal_and_shared" },
     },
   };
@@ -92,7 +166,31 @@ test("formatAccountStatusLines renders budget, reset date, PAYG, paused, API key
   assert.equal(lines[0], 'account: alice@example.com · workspace "Acme"');
   assert.equal(lines[1], "config warning: stale org override");
   assert.equal(lines[2], "plan: Pro (chat) · 42% used, resets on 1 Jan 2027 · pay-as-you-go on");
-  assert.equal(lines[3], "api key: ...abcd (vibe, personal_and_shared)");
+  assert.equal(lines[3], "week: 12% used, resets on 31 Dec 2026 09:00 UTC");
+  assert.equal(lines[4], "api key: ...abcd (vibe, personal_and_shared)");
+
+  const weeklyFresh: VibeAttestation = {
+    supported: true,
+    checkedAt: Date.now(),
+    authStatus: { authenticated: true },
+    account: {
+      status: "ready",
+      budget: {
+        usagePercentage: 10,
+        resetAt: "2027-01-01T00:00:00Z",
+        paygEnabled: false,
+        windows: [
+          { name: "week", usagePercentage: 0, resetsAt: null },
+          { name: "week", usagePercentage: 100, resetsAt: "2026-12-31T09:00:00Z" },
+        ],
+      },
+    },
+  };
+  const weeklyLines = formatAccountStatusLines(weeklyFresh);
+  assert.deepEqual(weeklyLines.slice(2), [
+    "week: starts with your next request",
+    "week: 100% used, resets on 31 Dec 2026 09:00 UTC · paused until reset",
+  ]);
 
   const paused: VibeAttestation = {
     supported: true,
@@ -133,7 +231,15 @@ test("readVibeDoctor reads live identity, account, and budget over ACP ext metho
       account: {
         status: "ready",
         plan: { kind: "chat", name: "INDIVIDUAL", title: "Pro" },
-        budget: { usage_percentage: 27.4, reset_at: "2027-01-01T00:00:00Z", payg_enabled: false },
+        budget: {
+          usage_percentage: 27.4,
+          reset_at: "2027-01-01T00:00:00Z",
+          payg_enabled: false,
+          windows: [
+            { name: "week", usage_percentage: 12.5, resets_at: "2026-12-31T09:00:00Z" },
+            { name: "week", usage_percentage: "bad" },
+          ],
+        },
         api_key: { preview: "...9999", scope: "vibe" },
       },
     }),
@@ -149,6 +255,9 @@ test("readVibeDoctor reads live identity, account, and budget over ACP ext metho
   assert.equal(doctor.attestation?.identity?.email, "alice@example.com");
   assert.equal(doctor.attestation?.identity?.workspace?.name, "Acme");
   assert.equal(doctor.attestation?.account?.budget?.usagePercentage, 27.4);
+  assert.deepEqual(doctor.attestation?.account?.budget?.windows, [
+    { name: "week", usagePercentage: 12.5, resetsAt: "2026-12-31T09:00:00Z" },
+  ]);
   assert.ok(doctor.attestation?.scopeKey);
 }));
 
@@ -342,6 +451,98 @@ test("VibeSessionPool refuses persisted session/load when scopeKey changed", wit
       /account changed since this session was saved.*Beta/i,
     );
     assert.deepEqual(cleared.at(-1), { version: 1, cleared: true });
+  } finally {
+    await pool2.reset();
+  }
+}));
+
+test("persisted resume retains a stable key during fallback-only attestation", withTempDir(async (dir) => {
+  const accountFile = join(dir, "account.json");
+  const stableAccount = {
+    authStatus: { authenticated: true, authState: "ready" },
+    identity: {
+      id: "user-1",
+      email: "alice@example.com",
+      workspace: { id: "ws-a", name: "Alpha" },
+    },
+    account: { status: "ready", api_key: { preview: "...aaaa", scope: "vibe" } },
+  };
+  writeFileSync(accountFile, JSON.stringify(stableAccount));
+  const base = {
+    cwd: dir,
+    model: "fake-one",
+    permission: "deny" as const,
+    command: process.execPath,
+    args: [FAKE_AGENT, "--account-file", accountFile],
+  };
+  const persisted: PersistedVibeSessionRecord[] = [];
+  const pool1 = new VibeSessionPool({ onPersist: (record) => persisted.push(record) });
+  let firstReply: Message;
+  try {
+    const first = await pool1.runTurn({ ...base, messages: [userMessage("Turn 1")] });
+    firstReply = {
+      role: "assistant",
+      content: [{ type: "text", text: first.text }],
+      api: "vibe-acp",
+      provider: "vibe",
+      model: "fake-one",
+      usage: {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    };
+    first.commitSync(firstReply);
+  } finally {
+    await pool1.reset();
+  }
+
+  const parsed = parsePersistedVibeSession(persisted.at(-1));
+  assert.ok(parsed);
+  const legacyKey = JSON.stringify(["user-1", "ws-a", null, null, "...aaaa"]);
+  const legacyRecord = { ...parsed, scopeKey: legacyKey };
+  writeFileSync(
+    accountFile,
+    JSON.stringify({
+      authStatus: stableAccount.authStatus,
+      identity: {},
+      account: { status: "ready", api_key: { preview: "...bbbb", scope: "vibe" } },
+    }),
+  );
+
+  const resumed: PersistedVibeSessionRecord[] = [];
+  const pool2 = new VibeSessionPool({ onPersist: (record) => resumed.push(record) });
+  try {
+    pool2.adoptPersisted(dir, undefined, legacyRecord);
+    const second = await pool2.runTurn({
+      ...base,
+      messages: [userMessage("Turn 1"), firstReply, userMessage("Turn 2")],
+    });
+    const secondReply: Message = {
+      role: "assistant",
+      content: [{ type: "text", text: second.text }],
+      api: "vibe-acp",
+      provider: "vibe",
+      model: "fake-one",
+      usage: {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    };
+    second.commitSync(secondReply);
+    const saved = parsePersistedVibeSession(resumed.at(-1));
+    assert.equal(saved?.scopeKey, legacyKey);
   } finally {
     await pool2.reset();
   }
