@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
+- Record routine adjustments in the Pi session log without an on-screen
+  warning: a snapped thinking level, omitted prior thinking blocks, ignored Pi
+  overrides, and Vibe's own compaction interception. Lost images, dropped prompt
+  sections, and truncated bridged tool results still notify once per session
+  and cause.
+
 ## [0.12.0] - 2026-12-29
 
 - Show Vibe's model-request retries in the status line (`vibe · retry 1 ·

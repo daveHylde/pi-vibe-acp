@@ -400,29 +400,31 @@ Vibe kept a different model or mode, the tool result says so.
 
 Everything the ACP transport cannot carry verbatim is disclosed instead of
 happening silently. Each occurrence is recorded as a custom Pi session entry
-(`vibe-acp-disclosure`, outside the model's context) so it survives restarts,
-and a notice is shown once per Pi session and cause:
+(`vibe-acp-disclosure`, outside the model's context) so it survives restarts.
+Only losses that change what the model sees show a notice, once per Pi session
+and cause:
 
 - Images Vibe cannot take reach it only as text placeholders (`[image attached]`
   / `[image output]`): the model does not accept images, the format or size is
   unsupported, or the prompt holds more than eight, where the newest are sent.
-- Prior assistant thinking blocks are omitted when Pi replays the conversation.
 - With the MCP bridge off, Pi's `tools`, `mcp_servers`, `rules`, and `docs`
   prompt sections are dropped because Vibe cannot act on them.
+- A bridged Pi tool result over 64,000 characters is truncated (head and tail
+  kept) before Vibe sees it; Pi keeps the full result.
+
+Routine adjustments are recorded in the ledger without a notice:
+
+- Prior assistant thinking blocks are omitted when Pi replays the conversation.
 - Pi overrides Vibe cannot honor (`temperature`, `maxTokens`,
   `samplingParams`, `toolChoice`, `deferred`, `thinkingBudgets`) are ignored.
 - A thinking level the model does not offer is snapped to the nearest one it
-  does, and the snap is disclosed.
-- A bridged Pi tool result over 64,000 characters is truncated (head and tail
-  kept) before Vibe sees it; Pi keeps the full result.
-- An agent version outside the verified usage-format set is recorded as a
-  log-only ledger entry once per session (no on-screen notice) and flagged in
-  `/vibe` and `vibe` tool results.
-- Prompt tokens wrapped in backticks so Vibe does not act on them as commands or
-  skill mentions are counted in a log-only ledger entry per prompt.
+  does.
 - Vibe's own internal compaction is cancelled and reported as a context
-  overflow so Pi compacts its own transcript and retries; the interception is
-  disclosed.
+  overflow so Pi compacts its own transcript and retries.
+- An agent version outside the verified usage-format set is recorded once per
+  session and flagged in `/vibe` and `vibe` tool results.
+- Prompt tokens wrapped in backticks so Vibe does not act on them as commands or
+  skill mentions are counted per prompt.
 
 Set `PI_VIBE_ACP_STRICT=1` to refuse instead: any disclosure becomes an error
 (before the prompt is sent where detectable, or when it occurs mid-turn, or an

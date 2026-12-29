@@ -15,9 +15,14 @@ import {
   DISCLOSURE_ENTRY_TYPE,
   parseDisclosureRecord,
   promptOmissions,
+  promptThinkingOmittedDisclosure,
   strictDisclosures,
+  thinkingLevelClampedDisclosure,
   toolResultImagesOmittedDisclosure,
+  toolResultTruncatedDisclosure,
+  unsupportedControlDisclosure,
   unsupportedControls,
+  vibeCompactionDisclosure,
   type DisclosureRecord,
 } from "../extensions/lib/disclosures.js";
 import { createVibeProvider, VIBE_API_ID } from "../extensions/lib/provider.js";
@@ -214,6 +219,36 @@ test("strippedPromptSections reports dropped Pi sections only when the bridge is
   assert.deepEqual(strippedPromptSections(messages, { bridged: ["codemode"] }), []);
 });
 
+test("routine adjustments are log-only while truncated tool results still notify", () => {
+  const ledger = new DisclosureLedger();
+  const notified: string[] = [];
+  const records: DisclosureRecord[] = [];
+  const sink = {
+    sessionId: "s1",
+    notify: (message: string) => notified.push(message),
+    record: (entry: DisclosureRecord) => records.push(entry),
+  };
+  const routine = [
+    unsupportedControlDisclosure("temperature"),
+    thinkingLevelClampedDisclosure("fake-one", "medium", "high"),
+    promptThinkingOmittedDisclosure(1),
+    vibeCompactionDisclosure(),
+  ];
+  for (const disclosure of routine) {
+    ledger.emit(disclosure, sink);
+    ledger.emit(disclosure, sink);
+  }
+  assert.equal(notified.length, 0, "routine adjustments should not warn");
+  assert.equal(records.length, routine.length * 2, "routine adjustments are recorded every time");
+  assert.ok(records.every((record) => record.surface === "log"));
+
+  const truncated = toolResultTruncatedDisclosure("codemode", 70_000, 64_000);
+  assert.equal(truncated.surface, "screen");
+  ledger.emit(truncated, sink);
+  assert.equal(notified.length, 1);
+  assert.match(notified[0]!, /truncated/);
+});
+
 test("unsupportedControls lists only the Pi overrides that were set", () => {
   assert.deepEqual(unsupportedControls(undefined), []);
   assert.deepEqual(unsupportedControls({}), []);
@@ -231,7 +266,7 @@ test("unsupportedControls lists only the Pi overrides that were set", () => {
   );
 });
 
-test("provider discloses a clamped thinking level once per session and records every occurrence", withTempDir(async (dir) => {
+test("provider logs a clamped thinking level without a notice and records every occurrence", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
   const notified: string[] = [];
@@ -262,14 +297,13 @@ test("provider discloses a clamped thinking level once per session and records e
   }
 
   const thinkingNotices = notified.filter((message) => /thinking level "medium"/.test(message));
-  assert.equal(thinkingNotices.length, 1, "clamp notice must be deduped per session");
-  assert.match(thinkingNotices[0]!, /snapped it to "high"/);
+  assert.equal(thinkingNotices.length, 0, "a snapped level shows no warning");
   const thinkingRecords = records.filter((record) => record.key.startsWith("vibe-thinking-level-clamped"));
   assert.equal(thinkingRecords.length, 2, "ledger records every occurrence");
   assert.deepEqual(thinkingRecords[0]!.detail, { model: "fake-one", requested: "medium", applied: "high" });
 }));
 
-test("provider discloses image placeholders, omitted thinking, and stripped prompt sections", withTempDir(async (dir) => {
+test("provider notifies lost images and stripped prompt sections, logging omitted thinking", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
   const notified: string[] = [];
@@ -339,7 +373,7 @@ test("provider discloses image placeholders, omitted thinking, and stripped prom
   }
 
   assert.ok(notified.some((message) => /1 image attached .* text placeholders/i.test(message)));
-  assert.ok(notified.some((message) => /1 prior assistant thinking block .* omitted/i.test(message)));
+  assert.ok(!notified.some((message) => /thinking block/i.test(message)), "an omitted thinking block shows no warning");
   assert.ok(notified.some((message) => /prompt sections \(tools, rules\) were dropped/i.test(message)));
   assert.ok(records.some((record) => record.key === "vibe-prompt-images-flattened"));
   assert.ok(records.some((record) => record.key === "vibe-prompt-thinking-omitted"));
