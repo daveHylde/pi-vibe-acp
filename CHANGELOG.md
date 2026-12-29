@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Routine adjustments no longer show a warning: a snapped thinking level, thinking
+  blocks left out of a replay, an unsupported Pi override, Vibe's own compaction
+  and a truncated tool result. They are still recorded in the session, and
+  `PI_VIBE_ACP_STRICT=1` still refuses them. Lost images and dropped prompt
+  sections still warn.
 - Bridge-only mode runs Vibe with its short built-in `minimal` system prompt,
   since Pi sends its own instructions.
 - Bridged tool descriptions no longer repeat the polling instructions on every

@@ -6,8 +6,9 @@ import { CUMULATIVE_USAGE_VERSIONS, PER_TURN_USAGE_VERSIONS } from "./usage-vers
  * Ledger for everything the ACP transport cannot honor verbatim.
  *
  * Every occurrence is recorded as a custom Pi session entry (outside LLM
- * context, so it survives restarts and session reloads), and per-event
- * disclosures also notify the user once per Pi session and cause. Setting
+ * context, so it survives restarts and session reloads). Only `screen`
+ * disclosures also notify, once per Pi session and cause: those where Vibe
+ * misses content the user gave it. Routine adjustments are `log`. Setting
  * `PI_VIBE_ACP_STRICT=1` turns any disclosure into an immediate refusal instead
  * of a silent degradation.
  */
@@ -118,7 +119,8 @@ export class DisclosureLedger {
 export function unsupportedControlDisclosure(control: string): Disclosure {
   return {
     key: `vibe-unsupported-control:${control}`,
-    surface: "screen",
+    surface: "log",
+    dedupe: false,
     message: `Mistral Vibe ACP does not honor Pi's explicit ${control} override; proceeding with Vibe's default.`,
   };
 }
@@ -130,7 +132,8 @@ export function thinkingLevelClampedDisclosure(
 ): Disclosure {
   return {
     key: `vibe-thinking-level-clamped:${requested}:${applied ?? "default"}`,
-    surface: "screen",
+    surface: "log",
+    dedupe: false,
     detail: { model: modelId, requested, applied: applied ?? null },
     message: applied
       ? `Mistral Vibe model ${modelId} does not offer thinking level "${requested}"; Pi snapped it to "${applied}".`
@@ -179,7 +182,8 @@ export function toolResultImagesOmittedDisclosure(
 export function promptThinkingOmittedDisclosure(count: number): Disclosure {
   return {
     key: "vibe-prompt-thinking-omitted",
-    surface: "screen",
+    surface: "log",
+    dedupe: false,
     detail: { messages: count },
     message:
       `${count} prior assistant thinking block${count === 1 ? "" : "s"} were omitted when Pi replayed the conversation to Vibe; ` +
@@ -224,7 +228,8 @@ export function vibeInvocationQuotedDisclosure(quoted: {
 export function vibeCompactionDisclosure(): Disclosure {
   return {
     key: "vibe-compaction-intercepted",
-    surface: "screen",
+    surface: "log",
+    dedupe: false,
     message:
       "Mistral Vibe started its own internal compaction; the turn was cancelled and reported as a context overflow " +
       "so Pi compacts its own transcript and retries instead of the model answering from Vibe's summary.",
@@ -238,7 +243,8 @@ export function toolResultTruncatedDisclosure(
 ): Disclosure {
   return {
     key: "vibe-bridge-result-truncated",
-    surface: "screen",
+    surface: "log",
+    dedupe: false,
     detail: { tool, chars, limit },
     message:
       `Tool result for ${tool} is ${chars} characters, over the ${limit}-character bridge limit; ` +

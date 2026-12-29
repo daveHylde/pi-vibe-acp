@@ -380,7 +380,8 @@ Vibe kept a different model or mode, the tool result says so.
 Everything the ACP transport cannot carry verbatim is disclosed instead of
 happening silently. Each occurrence is recorded as a custom Pi session entry
 (`vibe-acp-disclosure`, outside the model's context) so it survives restarts,
-and a notice is shown once per Pi session and cause:
+and only lost images and dropped prompt sections also show a notice, once per Pi
+session and cause:
 
 - Images Vibe cannot take reach it only as text placeholders (`[image attached]`
   / `[image output]`): the model does not accept images, the format or size is

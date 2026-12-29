@@ -231,7 +231,7 @@ test("unsupportedControls lists only the Pi overrides that were set", () => {
   );
 });
 
-test("provider discloses a clamped thinking level once per session and records every occurrence", withTempDir(async (dir) => {
+test("provider discloses a clamped thinking level in the log only, recording every occurrence", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
   const pool = new VibeSessionPool();
   const notified: string[] = [];
@@ -262,8 +262,7 @@ test("provider discloses a clamped thinking level once per session and records e
   }
 
   const thinkingNotices = notified.filter((message) => /thinking level "medium"/.test(message));
-  assert.equal(thinkingNotices.length, 1, "clamp notice must be deduped per session");
-  assert.match(thinkingNotices[0]!, /snapped it to "high"/);
+  assert.equal(thinkingNotices.length, 0, "a snapped level shows no warning");
   const thinkingRecords = records.filter((record) => record.key.startsWith("vibe-thinking-level-clamped"));
   assert.equal(thinkingRecords.length, 2, "ledger records every occurrence");
   assert.deepEqual(thinkingRecords[0]!.detail, { model: "fake-one", requested: "medium", applied: "high" });
@@ -339,7 +338,7 @@ test("provider discloses image placeholders, omitted thinking, and stripped prom
   }
 
   assert.ok(notified.some((message) => /1 image attached .* text placeholders/i.test(message)));
-  assert.ok(notified.some((message) => /1 prior assistant thinking block .* omitted/i.test(message)));
+  assert.ok(!notified.some((message) => /thinking block/i.test(message)), "an omitted thinking block shows no warning");
   assert.ok(notified.some((message) => /prompt sections \(tools, rules\) were dropped/i.test(message)));
   assert.ok(records.some((record) => record.key === "vibe-prompt-images-flattened"));
   assert.ok(records.some((record) => record.key === "vibe-prompt-thinking-omitted"));
