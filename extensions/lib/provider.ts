@@ -272,15 +272,63 @@ function emptyUsage(): AssistantMessage["usage"] {
   };
 }
 
+/**
+ * Estimate what these messages occupy in Vibe's context.
+ *
+ * Thinking blocks are excluded: the bridge never sends them to Vibe, so
+ * counting them overstates its context and compacts early.
+ */
+function estimateVisibleTokens(messages: readonly Message[]): number {
+  return messages.reduce((sum, message) => sum + estimateTokens(
+    message.role === "assistant"
+      ? { ...message, content: message.content.filter((block) => block.type !== "thinking") }
+      : message,
+  ), 0);
+}
+
+/** Estimate tokens for a rendered prompt string using Pi's chars/4 heuristic. */
+function estimatePromptTextTokens(text: string | undefined): number {
+  return text ? Math.ceil(text.length / 4) : 0;
+}
+
+/**
+ * Vibe's context occupancy after this turn: its own reading when it gave one,
+ * otherwise its last reading plus an estimate of every message since, or an
+ * estimate of the rendered cold prompt when it has given none.
+ */
+function contextOccupancy(
+  output: AssistantMessage,
+  result: VibeProviderTurnResult,
+  messages: readonly Message[],
+  systemPrompt: string | undefined,
+): number {
+  if (result.contextTokens !== undefined) return result.contextTokens;
+  if (result.cancelled) return 0;
+  if (result.carriedGauge === undefined) {
+    // No reading yet: start from the system prompt Vibe was actually sent,
+    // which drops Pi-only sections and adds the runtime note. The visible
+    // transcript keeps its own estimator so image and tool blocks stay counted.
+    const nonSystem = messages.filter((message) => message.role !== "system");
+    return estimatePromptTextTokens(systemPrompt)
+      + estimateVisibleTokens([...nonSystem, output]);
+  }
+  const { tokens, coveredMessages } = result.carriedGauge;
+  const addedMessages = messages
+    .slice(coveredMessages)
+    .filter((message) => message.role !== "system");
+  return tokens
+    + (result.carriedPromptTokens ?? 0)
+    + estimateVisibleTokens([...addedMessages, output]);
+}
+
 function applyTurnUsage(
   output: AssistantMessage,
   result: VibeProviderTurnResult,
   messages: readonly Message[],
+  systemPrompt: string | undefined,
 ): void {
-  const replyEstimate = estimateTokens(output);
-  const occupied = result.contextTokens ?? (result.cancelled
-    ? 0
-    : messages.reduce((sum, message) => sum + estimateTokens(message), replyEstimate));
+  const replyEstimate = estimateVisibleTokens([output]);
+  const occupied = contextOccupancy(output, result, messages, systemPrompt);
   // Pi uses totalTokens for the meter and input + cacheRead for silent
   // overflow detection. Neither may carry Vibe's multi-call spend. ACP
   // reports only combined occupancy, so estimate the visible reply portion
@@ -680,7 +728,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
             stream.push({ type: "toolcall_start", contentIndex, partial: output });
             stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: output });
           }
-          applyTurnUsage(output, result, context.messages);
+          applyTurnUsage(output, result, context.messages, systemPrompt);
           output.stopReason = "toolUse";
           stream.push({ type: "done", reason: "toolUse", message: output });
           stream.end();
@@ -701,7 +749,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           stream.push({ type: "text_end", contentIndex: idx, content: fallback, partial: output });
         }
 
-        applyTurnUsage(output, result, context.messages);
+        applyTurnUsage(output, result, context.messages, systemPrompt);
 
         if (result.cancelled) {
           output.stopReason = "aborted";

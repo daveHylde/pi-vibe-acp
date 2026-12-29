@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Keep Vibe's last context reading on turns that report none, adding an estimate
+  of the visible messages and any re-stated system instructions sent since, so
+  Pi's context meter no longer stalls, drops progress, or counts thinking blocks
+  Vibe never receives. Parked tool results, mid-turn steering, restored sessions,
+  and cold starts follow the same rendered-prompt accounting.
+
 ## [0.11.2] - 2026-12-28
 
 - On Vibe 3.2.5+, workers, delegation runs, and probes share your real

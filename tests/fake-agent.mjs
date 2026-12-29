@@ -373,6 +373,17 @@ function handlePrompt(message) {
   report.promptContents.push(promptContent);
   turnCount += 1;
 
+  if (behavior === "provider-carried-cancel" && turnCount > 1) {
+    // Second turn answers partially, then hangs with no fresh context gauge.
+    update(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "partial" },
+    });
+    pendingPromptId = message.id;
+    pendingPromptSession = sessionId;
+    return;
+  }
+
   if (exitOnTurn > 0 && turnCount >= exitOnTurn) {
     // A dropped connection on a later turn of a warm session: the agent replied
     // first, so a retry would repeat what the user has already seen.
@@ -469,7 +480,7 @@ function handlePrompt(message) {
     return;
   }
 
-  if (behavior === "client-tools-once" && turnCount > 1) {
+  if ((behavior === "client-tools-once" || behavior === "client-tools-steer-gauge") && turnCount > 1) {
     // Only the first prompt delegates; later ones answer directly, or wait for
     // a cancel when the prompt asks for it.
     if (promptText.includes("hang")) {
@@ -488,7 +499,60 @@ function handlePrompt(message) {
     return;
   }
 
-  if (behavior === "client-tools" || behavior === "client-tools-once") {
+  if (behavior === "client-tools-parked-gauge") {
+    // Delegates a write, then emits usage_update while Pi is parked between turns.
+    void (async () => {
+      const writePromise = clientRequest("fs/write_text_file", {
+        sessionId,
+        path: "note.txt",
+        content: "written by the client\n",
+      });
+      setTimeout(() => {
+        update(sessionId, { sessionUpdate: "usage_update", used: 32_000, size: 256_000 });
+      }, 200);
+      const write = await writePromise;
+      report.clientToolResults.push({ method: "fs/write_text_file", ...write });
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `write=${write.error ? "denied" : "ok"}` },
+      });
+      respond(message.id, {
+        stopReason: "end_turn",
+        usage: { inputTokens: 12, outputTokens: 6, totalTokens: 18 },
+      });
+    })();
+    return;
+  }
+
+  if (behavior === "client-tools-steer-gauge") {
+    // Delegates a write, emits usage_update when that prompt finishes (before
+    // the steering follow-up is sent), and emits no gauge on the follow-up.
+    void (async () => {
+      const write = await clientRequest("fs/write_text_file", {
+        sessionId,
+        path: "note.txt",
+        content: "written by the client\n",
+      });
+      report.clientToolResults.push({ method: "fs/write_text_file", ...write });
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `write=${write.error ? "denied" : "ok"}` },
+      });
+      update(sessionId, { sessionUpdate: "usage_update", used: 32_000, size: 256_000 });
+      respond(message.id, {
+        stopReason: "end_turn",
+        usage: { inputTokens: 12, outputTokens: 6, totalTokens: 18 },
+      });
+    })();
+    return;
+  }
+
+  if (behavior === "client-tools-gauge") {
+    // The only context reading arrives before the first tool request.
+    update(sessionId, { sessionUpdate: "usage_update", used: 32_000, size: 256_000 });
+  }
+
+  if (behavior === "client-tools" || behavior === "client-tools-once" || behavior === "client-tools-gauge") {
     // Delegates the two things this client advertises, exactly as Vibe does:
     // a full-file write, then a command through create/wait/output/release.
     void (async () => {
@@ -572,10 +636,16 @@ function handlePrompt(message) {
     || behavior === "provider-context"
     || behavior === "provider-no-context"
     || behavior === "provider-split-usage"
+    || behavior === "provider-carry-gauge"
+    || behavior === "provider-carried-cancel"
   ) {
     update(sessionId, {
       sessionUpdate: "agent_thought_chunk",
-      content: { type: "text", text: `thinking turn ${turnCount}` },
+      content: {
+        type: "text",
+        // Long enough that counting thinking as context is unmistakable.
+        text: behavior === "provider-carry-gauge" ? "t".repeat(20_000) : `thinking turn ${turnCount}`,
+      },
     });
     update(sessionId, {
       sessionUpdate: "tool_call",
@@ -602,7 +672,11 @@ function handlePrompt(message) {
     }
     update(sessionId, {
       sessionUpdate: "usage_update",
-      used: behavior === "provider-context" ? 32_000 : large || behavior === "provider-estimated-fit" ? 0 : 100 * turnCount,
+      used: behavior === "provider-context" || behavior === "provider-carried-cancel"
+        ? 32_000
+        : behavior === "provider-carry-gauge"
+          ? (turnCount === 1 ? 32_000 : 0)
+          : large || behavior === "provider-estimated-fit" ? 0 : 100 * turnCount,
       size: 256_000,
       _meta: { promptTokens: inputTokens, completionTokens: outputTokens, cachedTokens: cachedReadTokens, totalTokens },
     });
@@ -987,8 +1061,8 @@ function handle(message) {
         : options;
       update(sessionId, {
         sessionUpdate: "usage_update",
-        used: 50,
-        size: 1_000,
+        used: behavior === "provider-carry-gauge" ? 32_000 : 50,
+        size: behavior === "provider-carry-gauge" ? 256_000 : 1_000,
         _meta: { promptTokens: 100, completionTokens: 25, cachedTokens: 10, totalTokens: 125 },
       });
       respond(message.id, {

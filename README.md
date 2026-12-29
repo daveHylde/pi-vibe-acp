@@ -359,10 +359,13 @@ counts that check needs.
 Two paths, two rules, because the model attribution differs.
 
 **Provider turns** on `vibe/*` report context occupancy in Pi's usage fields.
-The provider uses Vibe's context reading, or estimates from Pi's transcript if
-Vibe doesn't report it. A single Vibe turn can make many model calls;
-summing their usage would inflate Pi's context meter and trigger unnecessary
-compaction. Vibe's own compaction is kept behind Pi's: its threshold is staged
+The provider uses Vibe's context reading when Vibe reports one. On turns without
+a reading, it adds an estimate of every message since the last one, plus any
+system instructions re-stated with them; if this Vibe session has given none, it
+estimates the rendered prompt Vibe received instead of Pi's raw transcript.
+Estimates leave out thinking blocks, which are never sent to Vibe. A single Vibe turn can make many
+model calls; summing their usage would inflate Pi's context meter and trigger
+unnecessary compaction. Vibe's own compaction is kept behind Pi's: its threshold is staged
 to the maximum for the model's window, and any Vibe-side compaction is turned
 into a context-overflow error so Pi compacts instead of the model answering
 from Vibe's summary. A turn's cached reads cannot be assigned to the last model call

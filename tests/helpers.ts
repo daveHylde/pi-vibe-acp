@@ -38,6 +38,9 @@ export type FakeBehavior =
   | "config-stale"
   | "client-tools"
   | "client-tools-once"
+  | "client-tools-gauge"
+  | "client-tools-parked-gauge"
+  | "client-tools-steer-gauge"
   | "mcp-tool"
   | "mcp-tool-early-update"
   | "mcp-tool-parked-permission"
@@ -46,6 +49,8 @@ export type FakeBehavior =
   // Provider and tool behaviours: reasoning plus a tool call, no permission ask.
   | "provider-multi"
   | "provider-split-usage"
+  | "provider-carry-gauge"
+  | "provider-carried-cancel"
   | "provider-burst";
 
 export interface FakeAgent {
