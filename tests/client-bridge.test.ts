@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
@@ -446,6 +447,103 @@ test("Vibe's write and command become Pi tool calls, and Pi's results answer the
     // the final Pi message's context estimate.
     assert.equal(pool.getStatus(dir)?.cumulativeUsage?.inputTokens, 12);
     assert.equal(third.usage.input + third.usage.output, third.usage.totalTokens);
+  } finally {
+    await pool.reset();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("tool results delivered to a parked turn count toward a carried context gauge", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-vibe-bridge-gauge-"));
+  const pool = new VibeSessionPool();
+  try {
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "approve" }),
+      ui: { hasUI: () => false },
+      args: [FAKE_AGENT, "--behavior", "client-tools-gauge"],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath, PI_VIBE_ACP_CLIENT_TOOLS: "1" });
+    const messages: Message[] = [systemMessage("Stay brief.", ["write", "bash"]), userMessage("do it")];
+    const turn = async () => doneMessage(
+      await collectEvents(provider.streamSimple!(fakeModel("fake-one"), transcript([...messages]), {})),
+    );
+
+    const first = await turn();
+    assert.equal(first.usage.totalTokens, 32_000);
+    let expected = 32_000;
+    let previous = first;
+    for (const text of ["w".repeat(40_000), "hello"]) {
+      const result = toolResult(toolCallsOf(previous)[0]!.id, text);
+      messages.push(previous, result);
+      previous = await turn();
+      expected += estimateTokens(result) + estimateTokens(previous);
+      assert.equal(previous.usage.totalTokens, expected);
+    }
+    assert.equal(previous.stopReason, "stop");
+    assert.ok(expected > 42_000);
+  } finally {
+    await pool.reset();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a usage_update buffered while parked does not swallow the next turn's tool result", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-vibe-bridge-buffered-gauge-"));
+  const pool = new VibeSessionPool();
+  try {
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "approve" }),
+      ui: { hasUI: () => false },
+      args: [FAKE_AGENT, "--behavior", "client-tools-parked-gauge"],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath, PI_VIBE_ACP_CLIENT_TOOLS: "1" });
+    const base: Message[] = [systemMessage("Stay brief.", ["write"]), userMessage("do it")];
+
+    const first = doneMessage(await collectEvents(provider.streamSimple!(fakeModel("fake-one"), transcript(base), {})));
+    assert.equal(first.stopReason, "toolUse");
+    // Wait long enough for the agent's delayed usage_update to arrive while parked.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    const result = toolResult(toolCallsOf(first)[0]!.id, "w".repeat(40_000));
+    const second = doneMessage(
+      await collectEvents(provider.streamSimple!(fakeModel("fake-one"), transcript([...base, first, result]), {})),
+    );
+    assert.equal(second.stopReason, "stop");
+    assert.equal(second.usage.totalTokens, 32_000 + estimateTokens(result) + estimateTokens(second));
+  } finally {
+    await pool.reset();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a usage_update before mid-turn steering does not drop the steering message", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-vibe-bridge-steer-gauge-"));
+  const pool = new VibeSessionPool();
+  try {
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "approve" }),
+      ui: { hasUI: () => false },
+      args: [FAKE_AGENT, "--behavior", "client-tools-steer-gauge"],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath, PI_VIBE_ACP_CLIENT_TOOLS: "1" });
+    const base: Message[] = [systemMessage("Stay brief.", ["write"]), userMessage("do it")];
+
+    const first = doneMessage(await collectEvents(provider.streamSimple!(fakeModel("fake-one"), transcript(base), {})));
+    assert.equal(first.stopReason, "toolUse");
+
+    const result = toolResult(toolCallsOf(first)[0]!.id, "Wrote note.txt");
+    const steering = userMessage("s".repeat(40_000));
+    const second = doneMessage(
+      await collectEvents(provider.streamSimple!(fakeModel("fake-one"), transcript([...base, first, result, steering]), {})),
+    );
+    assert.equal(second.stopReason, "stop");
+    assert.equal(second.usage.totalTokens, 32_000 + estimateTokens(steering) + estimateTokens(second));
   } finally {
     await pool.reset();
     rmSync(dir, { recursive: true, force: true });

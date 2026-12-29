@@ -235,8 +235,12 @@ export interface VibeProviderTurnResult {
    * calls, so charging it to one Pi turn would overstate what Pi can see.
    */
   usageDelta?: AcpUsage;
-  /** Vibe's latest context occupancy for this turn, not model-call spend. */
+  /** Vibe's fresh context occupancy reported during this turn, not model-call spend. */
   contextTokens?: number;
+  /** An earlier turn's gauge, set only when this turn reported no fresh one. */
+  carriedGauge?: ContextGauge;
+  /** Rendered system instructions re-stated since that carried gauge. */
+  carriedPromptTokens?: number;
   cumulativeUsage?: AcpUsage;
   applied: { mode?: string; model?: string; thinking?: string };
   /**
@@ -245,6 +249,16 @@ export interface VibeProviderTurnResult {
    */
   parks?: ParkedCall[];
   commitSync: (assistantMessage: AssistantMessage) => void;
+}
+
+/** A context occupancy reading and the part of Pi's transcript it accounts for. */
+export interface ContextGauge {
+  tokens: number;
+  /**
+   * Leading transcript messages the reading covers: the input of the turn that
+   * reported it, plus that turn's reply. Later messages are not in `tokens`.
+   */
+  coveredMessages: number;
 }
 
 export interface WarmSessionInfo {
@@ -345,8 +359,12 @@ interface WarmSession {
   /** Model, mode, and thinking levels currently applied on this session. */
   applied: { mode?: string; model?: string; thinking?: string };
   cumulativeUsage?: AcpUsage;
-  /** Last context occupancy gauge Vibe reported, carried across turns that get no fresh reading. */
-  lastContextTokens?: number;
+  /** Last context occupancy Vibe reported, carried across turns that get no fresh reading. */
+  lastGauge?: ContextGauge;
+  /** Rendered system instructions re-stated since the last gauge reading. */
+  pendingPromptTokens?: number;
+  /** Transcript watermark of the prompt currently parked on a client/MCP tool call. */
+  parkedCoveredMessages?: number;
   sync?: ConversationSyncState;
   active?: ActiveTurnCallbacks;
   /**
@@ -1026,6 +1044,7 @@ export class VibeSessionPool {
 
     let session: WarmSession | undefined;
     let promptText: string | undefined;
+    let resentSystemPromptTokens = 0;
     /** Exactly the messages rendered into promptText, used for image blocks and omissions. */
     let promptMessages: readonly Message[] = [];
     let promptImages: AcpImageContent[] = [];
@@ -1160,6 +1179,7 @@ export class VibeSessionPool {
         promptText = instructionsChanged
           ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
           : renderDeltaPrompt(deltaMessages);
+        if (instructionsChanged) resentSystemPromptTokens = renderedSystemPromptTokens(systemPrompt);
         promptMessages = deltaMessages;
         promptDisclosureSlices.push(promptMessages);
         selection ??= instructionsChanged
@@ -1216,9 +1236,11 @@ export class VibeSessionPool {
 
     if (restoredSync) {
       const deltaMessages = options.messages.slice(restoredSync.syncedInputCount + 1);
-      promptText = restoredSync.systemPromptFingerprint !== systemPromptFingerprint
+      const restoredInstructionsChanged = restoredSync.systemPromptFingerprint !== systemPromptFingerprint;
+      promptText = restoredInstructionsChanged
         ? renderInstructionsUpdatePrompt(systemPrompt, deltaMessages)
         : renderDeltaPrompt(deltaMessages);
+      if (restoredInstructionsChanged) resentSystemPromptTokens = renderedSystemPromptTokens(systemPrompt);
       promptMessages = deltaMessages;
       promptDisclosureSlices.push(promptMessages);
     }
@@ -1276,6 +1298,15 @@ export class VibeSessionPool {
      */
     let dispatched = false;
     let compactionIntercepted = false;
+    let replayingBuffered = false;
+    const currentCoveredMessages = (): number => {
+      const firstUnsent = session.unsentUserMessages[0];
+      if (firstUnsent) {
+        const index = options.messages.indexOf(firstUnsent);
+        return index >= 0 ? index : (session.parkedCoveredMessages ?? 0);
+      }
+      return options.messages.length + 1;
+    };
     const toolTitles = new Map<string, string>();
     // Client-tool requests are separate from Vibe's own tool-permission flow.
     // Keep the configured policy for Vibe-native actions even when this session
@@ -1293,9 +1324,18 @@ export class VibeSessionPool {
         if (kind === "usage_update") {
           // Occupancy is a gauge, not a counter: it can shrink after compaction.
           // Vibe reports zero when it has no measurement.
-          if (typeof update.used === "number" && Number.isSafeInteger(update.used) && update.used > 0) {
-            contextTokens = update.used;
-            session.lastContextTokens = update.used;
+          const used = readGaugeTokens(update);
+          if (used !== undefined) {
+            session.pendingPromptTokens = undefined;
+            if (replayingBuffered) {
+              // Buffered updates arrived while the previous turn was parked,
+              // before this turn delivered its tool results. Keep the real
+              // reading at the parked watermark without treating it as fresh.
+              session.lastGauge = { tokens: used, coveredMessages: session.parkedCoveredMessages ?? 0 };
+            } else {
+              contextTokens = used;
+              session.lastGauge = { tokens: used, coveredMessages: currentCoveredMessages() };
+            }
           }
           const meta = readUsageMeta(update);
           if (meta) {
@@ -1367,8 +1407,13 @@ export class VibeSessionPool {
     // Replay any updates that arrived while the turn was parked between Pi turns
     // (for example, after a long-call MCP escalation).
     if (session.bufferedUpdates.length > 0) {
-      for (const update of session.bufferedUpdates.splice(0)) {
-        session.active.onUpdate(update);
+      replayingBuffered = true;
+      try {
+        for (const update of session.bufferedUpdates.splice(0)) {
+          session.active.onUpdate(update);
+        }
+      } finally {
+        replayingBuffered = false;
       }
     }
 
@@ -1455,6 +1500,9 @@ export class VibeSessionPool {
       }
 
       if (promptText !== undefined) {
+        if (resentSystemPromptTokens > 0) {
+          session.pendingPromptTokens = (session.pendingPromptTokens ?? 0) + resentSystemPromptTokens;
+        }
         this.startPrompt(session, promptText, promptImages, options);
       }
       // Whatever path got here, a prompt is now pending: on a resume it was
@@ -1478,6 +1526,7 @@ export class VibeSessionPool {
           // The request is finished, so the next turn is a new prompt rather than
           // a resume of this one.
           session.pending = undefined;
+          session.parkedCoveredMessages = undefined;
         }
 
         const boundaryUsage = boundary.kind === "done" ? boundary.usage : undefined;
@@ -1506,6 +1555,7 @@ export class VibeSessionPool {
         );
         debugLog("prompt.steering", { sessionId: session.sessionId, messages: unsent.length });
         previousUsage = latestUsage;
+        contextTokens = undefined;
         separateReply = true;
         session.lastUpdateAt = Date.now();
         session.lastStage = undefined;
@@ -1515,6 +1565,7 @@ export class VibeSessionPool {
       if (boundary.kind === "parked") {
         // This Pi turn ends here. The next one delivers the results and resumes
         // the same Vibe turn, so nothing is marked synced yet.
+        session.parkedCoveredMessages = currentCoveredMessages();
         return {
           sessionId: session.sessionId,
           stopReason: "tool_use",
@@ -1524,7 +1575,9 @@ export class VibeSessionPool {
           thinking,
           parks: boundary.parks,
           usageDelta,
-          contextTokens: contextTokens ?? session.lastContextTokens,
+          contextTokens,
+          carriedGauge: contextTokens === undefined ? session.lastGauge : undefined,
+          carriedPromptTokens: contextTokens === undefined ? session.pendingPromptTokens : undefined,
           cumulativeUsage: latestUsage,
           applied: { ...session.applied },
           commitSync: () => undefined,
@@ -1550,7 +1603,9 @@ export class VibeSessionPool {
         text,
         thinking,
         usageDelta,
-        contextTokens: contextTokens ?? session.lastContextTokens,
+        contextTokens,
+        carriedGauge: contextTokens === undefined ? session.lastGauge : undefined,
+        carriedPromptTokens: contextTokens === undefined ? session.pendingPromptTokens : undefined,
         cumulativeUsage: latestUsage,
         applied: { ...session.applied },
         commitSync: (assistantMessage) => {
@@ -1900,6 +1955,7 @@ export class VibeSessionPool {
     let authMethodCount = 0;
     let loadingSessionId: string | undefined;
     let loadingUsage: AcpUsage | undefined;
+    let loadingContextTokens: number | undefined;
     const terminals = new TerminalRegistry();
     const launchKey = describeLaunch(options);
     const clientName = effectiveClientName(options);
@@ -1976,6 +2032,8 @@ export class VibeSessionPool {
           return;
         }
         if (loadingSessionId && sessionId === loadingSessionId && update.sessionUpdate === "usage_update") {
+          const used = readGaugeTokens(update);
+          if (used !== undefined) loadingContextTokens = used;
           const meta = readUsageMeta(update);
           if (meta) {
             loadingUsage = mergeUsage(loadingUsage, {
@@ -2143,7 +2201,15 @@ export class VibeSessionPool {
         attestation,
         modes: loaded.modes?.availableModes ?? [],
         applied,
-        ...(resume ? { sync: { ...resume.sync }, cumulativeUsage: loadingUsage } : {}),
+        ...(resume
+          ? {
+              sync: { ...resume.sync },
+              cumulativeUsage: loadingUsage,
+              ...(loadingContextTokens !== undefined
+                ? { lastGauge: { tokens: loadingContextTokens, coveredMessages: resume.sync.syncedInputCount + 1 } }
+                : {}),
+            }
+          : {}),
         ...(mcpBridge ? { bridge: mcpBridge } : {}),
         bridgeKey,
         launchKey,
@@ -2395,6 +2461,17 @@ function steeringMessages(
   return messages
     .slice(messages.indexOf(first.result) + 1)
     .filter((message): message is UserMessage => message.role === "user" && isRecorded(message));
+}
+
+function readGaugeTokens(update: AcpSessionUpdate): number | undefined {
+  return typeof update.used === "number" && Number.isSafeInteger(update.used) && update.used > 0
+    ? update.used
+    : undefined;
+}
+
+function renderedSystemPromptTokens(systemPrompt: string | undefined): number {
+  const trimmed = systemPrompt?.trim();
+  return trimmed ? Math.ceil(trimmed.length / 4) : 0;
 }
 
 /**

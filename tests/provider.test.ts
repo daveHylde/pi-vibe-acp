@@ -33,6 +33,7 @@ import {
   VibeSessionPool,
 } from "../extensions/lib/provider-session.js";
 import { reconcileTurnUsage, subtractUsage } from "../extensions/lib/vibe.js";
+import { buildVibeSystemPrompt } from "../extensions/lib/system-prompt.js";
 import { sessionClaimFiles, sessionLockDir } from "../extensions/lib/session-lock.js";
 import { delay, claimOutside, FAKE_AGENT, holdClaimOutside, waitFor, type FakeReport } from "./helpers.js";
 import "./vibe-home.js";
@@ -549,7 +550,7 @@ for (const behavior of ["provider-context", "provider-no-context", "provider-est
       const { message } = done;
       const expected = behavior === "provider-context"
         ? 32_000
-        : estimateTokens(message);
+        : estimateColdTokens(buildVibeSystemPrompt(messages), messages, message);
       if (estimateFits) assert.ok(expected > 125); // The entire spend fits the estimate.
       assert.equal(calculateContextTokens(message.usage), expected);
       assert.equal(message.usage.input + message.usage.output, expected);
@@ -565,6 +566,247 @@ for (const behavior of ["provider-context", "provider-no-context", "provider-est
     }
   }));
 }
+
+/** Estimated tokens of what the bridge would send for this message: everything but thinking. */
+function visibleTokens(message: Message): number {
+  return estimateTokens(message.role === "assistant"
+    ? { ...message, content: message.content.filter((block) => block.type !== "thinking") }
+    : message);
+}
+
+/** Cold-start estimate: rendered system prompt plus visible non-system messages. */
+function estimateColdTokens(systemPrompt: string | undefined, messages: readonly Message[], reply: Message): number {
+  const nonSystem = messages.filter((message) => message.role !== "system");
+  return (systemPrompt ? Math.ceil(systemPrompt.length / 4) : 0)
+    + [...nonSystem, reply].reduce((sum, entry) => sum + visibleTokens(entry), 0);
+}
+
+test("turns without a fresh gauge add every message since the last one", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  try {
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      args: [FAKE_AGENT, "--behavior", "provider-carry-gauge"],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+    const messages: Message[] = [];
+    let expected = 32_000;
+    // Only the first turn gets a reading. The large second prompt must still be
+    // counted on the turns after it.
+    for (const [index, prompt] of ["one", "x".repeat(80_000), "three", "four"].entries()) {
+      const input = userMessage(prompt);
+      messages.push(input);
+      const done = (await collectEvents(provider.streamSimple!(fakeModel(), transcript([...messages])))).at(-1);
+      assert.equal(done?.type, "done");
+      const { message } = done;
+      messages.push(message);
+      assert.ok(estimateTokens(message) - visibleTokens(message) >= 5_000, "the reply carried no long thinking");
+      if (index > 0) expected += visibleTokens(input) + visibleTokens(message);
+      assert.equal(message.usage.totalTokens, expected, `turn ${index + 1}`);
+      assert.equal(message.usage.output, visibleTokens(message), `turn ${index + 1} output`);
+      assert.equal(message.usage.input, expected - visibleTokens(message), `turn ${index + 1} input`);
+    }
+    assert.ok(expected > 72_000);
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("restoring a persisted session carries the gauge replayed by session/load", withTempDir(async (dir) => {
+  const records: unknown[] = [];
+  const firstPool = new VibeSessionPool({ onPersist: (record) => records.push(record) });
+  const model = fakeModel();
+  const turn1Input = userMessage("First question");
+  let msg1: AssistantMessage;
+  try {
+    const provider = createVibeProvider({
+      pool: firstPool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      args: [FAKE_AGENT, "--behavior", "provider-carry-gauge"],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+    msg1 = doneMessage(await collectEvents(provider.streamSimple!(model, transcript([turn1Input]))));
+    assert.equal(msg1.usage.totalTokens, 32_000);
+  } finally {
+    await firstPool.reset();
+  }
+
+  const persisted = parsePersistedVibeSession(records[0]);
+  assert.ok(persisted, "first turn did not persist the session");
+  const restoredPool = new VibeSessionPool();
+  restoredPool.adoptPersisted(dir, undefined, persisted);
+  try {
+    const provider = createVibeProvider({
+      pool: restoredPool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      args: [FAKE_AGENT, "--behavior", "provider-carry-gauge"],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+    const turn2Input = userMessage("x".repeat(40_000));
+    const msg2 = doneMessage(
+      await collectEvents(provider.streamSimple!(model, transcript([turn1Input, msg1, turn2Input]))),
+    );
+    assert.equal(restoredPool.getLastDecision(dir)?.reason, "restored");
+    const expected = 32_000 + visibleTokens(turn2Input) + visibleTokens(msg2);
+    assert.equal(msg2.usage.totalTokens, expected);
+    assert.equal(msg2.usage.output, visibleTokens(msg2));
+    assert.equal(msg2.usage.input, expected - visibleTokens(msg2));
+  } finally {
+    await restoredPool.reset();
+  }
+}));
+
+test("cold-start fallback estimate excludes thinking blocks from the transcript", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  try {
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      args: [FAKE_AGENT, "--behavior", "provider-no-context"],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+    const model = fakeModel();
+
+    const prior = {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "t".repeat(20_000) },
+        { type: "text", text: "Earlier answer." },
+      ],
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    const messages: Message[] = [userMessage("First question"), prior, userMessage("Next question")];
+    const done = (await collectEvents(provider.streamSimple!(model, transcript(messages)))).at(-1);
+    assert.equal(done?.type, "done");
+    const message = (done as Extract<AssistantMessageEvent, { type: "done" }>).message;
+    const expected = estimateColdTokens(buildVibeSystemPrompt(messages), messages, message);
+    assert.equal(message.usage.totalTokens, expected);
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("cold-start fallback estimates Vibe's rendered system prompt, not Pi's raw sections", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  try {
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      args: [FAKE_AGENT, "--behavior", "provider-no-context"],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath, PI_VIBE_ACP_BRIDGE: "0" });
+    const model = fakeModel();
+
+    const system = {
+      role: "system",
+      content: "You are Pi.",
+      sections: {
+        tools: `<tools>\n${"t".repeat(40_000)}\n</tools>`,
+        project_context: "<project_context>Stay concise.</project_context>",
+      },
+      timestamp: Date.now(),
+    } as unknown as Message;
+    const messages: Message[] = [system, userMessage("Hello")];
+    const done = (await collectEvents(provider.streamSimple!(model, transcript(messages)))).at(-1);
+    assert.equal(done?.type, "done");
+    const message = (done as Extract<AssistantMessageEvent, { type: "done" }>).message;
+    const rendered = buildVibeSystemPrompt(messages);
+    assert.ok(!rendered.includes("t".repeat(100)), "the rendered prompt dropped the tool section");
+    const expected = estimateColdTokens(rendered, messages, message);
+    assert.equal(message.usage.totalTokens, expected);
+    const raw = messages.reduce((sum, entry) => sum + visibleTokens(entry), 0) + visibleTokens(message);
+    assert.ok(raw - expected > 8_000, "the raw Pi tool section must not inflate the estimate");
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("re-stated system instructions count toward a carried context gauge", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  try {
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      args: [FAKE_AGENT, "--behavior", "provider-carry-gauge"],
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+    const model = fakeModel();
+
+    const system1 = { role: "system", content: "Stay brief.", timestamp: Date.now() } as unknown as Message;
+    const system2 = { role: "system", content: "Cite the files you read.", timestamp: Date.now() } as unknown as Message;
+    const turn1Messages: Message[] = [system1, userMessage("First question")];
+    const msg1 = doneMessage(
+      await collectEvents(provider.streamSimple!(model, transcript(turn1Messages))),
+    );
+    assert.equal(msg1.usage.totalTokens, 32_000);
+
+    const turn2Messages: Message[] = [
+      ...turn1Messages,
+      msg1,
+      system2,
+      userMessage("Second question"),
+    ];
+    const msg2 = doneMessage(
+      await collectEvents(provider.streamSimple!(model, transcript(turn2Messages))),
+    );
+    assert.equal(pool.getLastDecision(dir)?.reason, "instructions-updated");
+    const systemPrompt = buildVibeSystemPrompt(turn2Messages);
+    const expected = 32_000
+      + Math.ceil(systemPrompt.trim().length / 4)
+      + visibleTokens(userMessage("Second question"))
+      + visibleTokens(msg2);
+    assert.equal(msg2.usage.totalTokens, expected);
+  } finally {
+    await pool.reset();
+  }
+}));
+
+test("a cancelled turn does not inherit the carried context gauge", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  try {
+    const provider = createVibeProvider({
+      pool,
+      getCwd: () => dir,
+      getSettings: () => ({ permission: "deny" }),
+      args: [FAKE_AGENT, "--behavior", "provider-carried-cancel"],
+      abortGraceMs: 500,
+    });
+    provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+    const model = fakeModel();
+
+    const turn1Messages = [userMessage("First question")];
+    const done1 = (await collectEvents(provider.streamSimple!(model, transcript(turn1Messages)))).at(-1);
+    assert.equal(done1?.type, "done");
+    const msg1 = (done1 as Extract<AssistantMessageEvent, { type: "done" }>).message;
+    assert.equal(msg1.usage.totalTokens, 32_000);
+
+    const controller = new AbortController();
+    const stream = provider.streamSimple!(
+      model,
+      transcript([...turn1Messages, msg1, userMessage("Second question")]),
+      { signal: controller.signal },
+    );
+    const events: AssistantMessageEvent[] = [];
+    for await (const event of stream) {
+      events.push(event);
+      if (event.type === "text_delta" && !controller.signal.aborted) controller.abort();
+    }
+    const end = events.at(-1);
+    assert.equal(end?.type, "error");
+    assert.equal((end as { reason: string }).reason, "aborted");
+    const aborted = (end as { error: AssistantMessage }).error;
+    assert.equal(aborted.usage.totalTokens, 0);
+  } finally {
+    await pool.reset();
+  }
+}));
 
 test("provider streams thinking, text, status, and reuses warm session with delta usage", withTempDir(async (dir) => {
   const reportPath = join(dir, "report.json");
@@ -614,7 +856,7 @@ test("provider streams thinking, text, status, and reuses warm session with delt
   assert.equal((msg2.content[1] as { text: string }).text, "reply 2: Second question");
   // Context grows even though the spend delta is the same as on turn 1.
   assert.equal(msg2.usage.input + msg2.usage.cacheRead + msg2.usage.output, 200);
-  assert.equal(msg2.usage.output, estimateTokens(msg2));
+  assert.equal(msg2.usage.output, visibleTokens(msg2));
   assert.equal(msg2.usage.cacheRead, 0);
   assert.equal(pool.getStatus(dir)?.cumulativeUsage?.cachedReadTokens, 20);
   assert.equal(msg2.usage.totalTokens, 200);
