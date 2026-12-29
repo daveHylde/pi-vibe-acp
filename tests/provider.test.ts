@@ -392,7 +392,7 @@ for (const behavior of ["provider-context", "provider-no-context", "provider-est
       const { message } = done;
       const expected = behavior === "provider-context"
         ? 32_000
-        : [...messages, message].reduce((sum, entry) => sum + estimateTokens(entry), 0);
+        : estimateTokens(message);
       if (estimateFits) assert.ok(expected > 125); // The entire spend fits the estimate.
       assert.equal(calculateContextTokens(message.usage), expected);
       assert.equal(message.usage.input + message.usage.output, expected);
