@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,7 +62,7 @@ export interface FakeAgent {
   dir: string;
   /** Report written by the fake agent when it exits. */
   report: () => FakeReport;
-  cleanup: () => void;
+  cleanup: () => Promise<void>;
 }
 
 export interface FakeReport {
@@ -112,7 +113,7 @@ export function fakeAgent(behavior: FakeBehavior = "normal"): FakeAgent {
     dir,
     report: () => JSON.parse(readFileSync(reportPath, "utf8")) as FakeReport,
     // A cancelled probe child may take a moment to release its cwd on Windows.
-    cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+    cleanup: () => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
   };
 }
 

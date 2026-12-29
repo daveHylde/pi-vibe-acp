@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import {
@@ -45,7 +46,7 @@ function withTempDir(fn: (dir: string) => Promise<void> | void) {
       await fn(dir);
     } finally {
       // A cancelled probe child may take a moment to release its cwd on Windows.
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
     }
   };
 }

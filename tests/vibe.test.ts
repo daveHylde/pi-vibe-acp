@@ -21,7 +21,7 @@ function spawnSpec(agent: FakeAgent) {
 async function cleanupAgent(agent: FakeAgent): Promise<void> {
   // Windows cannot remove the working directory while the child is alive.
   await flushVibeTeardowns();
-  agent.cleanup();
+  await agent.cleanup();
 }
 
 /**

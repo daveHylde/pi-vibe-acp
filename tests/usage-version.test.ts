@@ -258,6 +258,6 @@ test("delegation results carry the usage version and unverified versions are fla
     assert.match(modelFacingText(result), /usage version unverified \(vibe-acp 3\.1\.4-fake\)/);
   } finally {
     await flushVibeTeardowns();
-    agent.cleanup();
+    await agent.cleanup();
   }
 });
