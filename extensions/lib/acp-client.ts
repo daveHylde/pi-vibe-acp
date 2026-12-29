@@ -21,6 +21,7 @@ import {
   type AcpPromptResult,
   type AcpSessionLoadResult,
   type AcpSessionNewResult,
+  type AcpSessionRetrying,
   type AcpSessionUpdate,
   type JsonRpcId,
 } from "./protocol.js";
@@ -301,6 +302,7 @@ export interface AcpClientOptions {
   /** How long an aborted request waits for the agent to acknowledge the cancel. */
   abortGraceMs?: number;
   onSessionUpdate?: (sessionId: string, update: AcpSessionUpdate) => void;
+  onSessionRetrying?: (retry: AcpSessionRetrying) => void;
   onPermissionRequest?: PermissionHandler;
   /**
    * Client tools to advertise. Omit to advertise none, which makes the agent do
@@ -845,6 +847,25 @@ export class AcpClient {
   }
 
   private onNotification(method: string, params: unknown): void {
+    if (method === CLIENT_METHODS.sessionRetrying) {
+      const payload = params as Partial<AcpSessionRetrying> | undefined;
+      if (
+        typeof payload?.sessionId !== "string" ||
+        !payload.sessionId ||
+        typeof payload.category !== "string" ||
+        !payload.category ||
+        typeof payload.detail !== "string"
+      ) {
+        return;
+      }
+      this.touchActivity(payload.sessionId);
+      this.options.onSessionRetrying?.({
+        sessionId: payload.sessionId,
+        category: payload.category,
+        detail: payload.detail,
+      });
+      return;
+    }
     if (method !== CLIENT_METHODS.sessionUpdate) return;
     const payload = params as { sessionId?: string; update?: AcpSessionUpdate } | undefined;
     if (!payload?.sessionId || !payload.update) return;
@@ -1066,11 +1087,27 @@ function parseAccount(raw: unknown): AcpAccount | undefined {
 
   const rawBudget = obj.budget && typeof obj.budget === "object" ? (obj.budget as Record<string, unknown>) : undefined;
   const usagePct = rawBudget ? (rawBudget.usage_percentage ?? rawBudget.usagePercentage) : undefined;
+  const rawWindows = rawBudget?.windows;
+  const windows = Array.isArray(rawWindows)
+    ? rawWindows.flatMap((entry) => {
+        if (!entry || typeof entry !== "object") return [];
+        const window = entry as Record<string, unknown>;
+        const name = asString(window.name);
+        const pct = window.usage_percentage ?? window.usagePercentage;
+        if (!name || typeof pct !== "number" || !Number.isFinite(pct)) return [];
+        return [{
+          name,
+          usagePercentage: pct,
+          resetsAt: asString(window.resets_at ?? window.resetsAt) ?? null,
+        }];
+      })
+    : undefined;
   const budget = typeof usagePct === "number" && Number.isFinite(usagePct)
     ? {
         usagePercentage: usagePct,
         resetAt: asString(rawBudget?.reset_at ?? rawBudget?.resetAt) ?? null,
         paygEnabled: Boolean(rawBudget?.payg_enabled ?? rawBudget?.paygEnabled),
+        ...(windows && windows.length > 0 ? { windows } : {}),
       }
     : null;
 

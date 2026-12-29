@@ -30,6 +30,8 @@ export const AGENT_METHODS = {
 export const CLIENT_METHODS = {
   requestPermission: "session/request_permission",
   sessionUpdate: "session/update",
+  /** Vibe extension notification sent while it retries a model request. */
+  sessionRetrying: "_session/retrying",
   /**
    * Client tools. An agent calls these only when the client advertises the
    * matching capability at `initialize`; otherwise the agent uses its own.
@@ -199,10 +201,17 @@ export interface AcpAccountApiKey {
   accessScope?: string | null;
 }
 
+export interface AcpAccountBudgetWindow {
+  name: string;
+  usagePercentage: number;
+  resetsAt?: string | null;
+}
+
 export interface AcpAccountBudget {
   usagePercentage: number;
   resetAt?: string | null;
   paygEnabled?: boolean;
+  windows?: AcpAccountBudgetWindow[];
 }
 
 export interface AcpAccount {
@@ -298,6 +307,14 @@ export interface AcpSessionUpdate {
   availableCommands?: Array<{ name?: string; description?: string }> | null;
   _meta?: Record<string, unknown> | null;
   fieldMeta?: Record<string, unknown> | null;
+}
+
+/** Vibe's `_session/retrying` extension notification. */
+export interface AcpSessionRetrying {
+  sessionId: string;
+  /** Vibe's public category; unknown future values are preserved. */
+  category: string;
+  detail: string;
 }
 
 export interface AcpPromptResult {

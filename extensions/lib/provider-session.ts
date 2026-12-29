@@ -53,6 +53,7 @@ import {
   type AcpPromptResult,
   type AcpSessionLoadResult,
   type AcpSessionMode,
+  type AcpSessionRetrying,
   type AcpSessionUpdate,
   type AcpUsage,
 } from "./protocol.js";
@@ -69,7 +70,7 @@ import {
   type VibeDoctorResult,
   type VibePermission,
 } from "./vibe.js";
-import { formatDuration } from "./render.js";
+import { formatDuration, retryCategory, retryText } from "./render.js";
 import { debugLog } from "./debug.js";
 import {
   describeScope,
@@ -203,6 +204,8 @@ export interface VibeProviderTurnOptions {
   onTextDelta?: (delta: string) => void;
   onThinkingDelta?: (delta: string) => void;
   onToolActivity?: (title: string) => void;
+  /** Called when Vibe reports that it will retry a model request. */
+  onRetry?: (retry: AcpSessionRetrying) => void;
   /**
    * Called while the agent is silent, so a caller can show that time is passing.
    * A turn that stops talking is indistinguishable from a hung process, and the
@@ -331,6 +334,7 @@ export interface SessionDecision {
 
 interface ActiveTurnCallbacks {
   onUpdate: (update: AcpSessionUpdate) => void;
+  onRetry: (retry: AcpSessionRetrying) => void;
   onPermission: (request: AcpPermissionRequest) => Promise<AcpPermissionOutcome>;
 }
 
@@ -1375,6 +1379,15 @@ export class VibeSessionPool {
           return;
         }
       },
+      onRetry: (retry) => {
+        session.lastUpdateAt = Date.now();
+        session.lastStage = "retrying";
+        options.onRetry?.({
+          ...retry,
+          category: retryCategory(retry.category),
+          detail: retryText(retry.detail, 500),
+        });
+      },
       onPermission: async (request) => {
         if (!request?.sessionId || request.sessionId !== session.sessionId || options.signal?.aborted) {
           return { outcome: "cancelled" };
@@ -2048,6 +2061,11 @@ export class VibeSessionPool {
           }
         }
       },
+      onSessionRetrying: (retry) => {
+        if (sessionRef && retry.sessionId === sessionRef.sessionId) {
+          sessionRef.active?.onRetry(retry);
+        }
+      },
       onPermissionRequest: async (request) => {
         const bridgeOutcome = sessionRef ? approveBridgeTool(sessionRef, request) : undefined;
         if (bridgeOutcome) return bridgeOutcome;
@@ -2164,20 +2182,31 @@ export class VibeSessionPool {
         if (typeof current === "string") applied[id] = current;
       }
 
-      const attestation = await readSessionAttestation(client, sessionId, {
+      const freshAttestation = await readSessionAttestation(client, sessionId, {
         signal: options.signal,
       });
-      if (isSignedOut(attestation)) {
+      if (isSignedOut(freshAttestation)) {
         clearVibeModelsCache();
-        throw new VibeAttestationError(signedOutMessage(attestation));
+        throw new VibeAttestationError(signedOutMessage(freshAttestation));
       }
-      if (resume?.scopeKey && scopesConflict(resume.scopeKey, attestation.scopeKey)) {
+      if (resume?.scopeKey && scopesConflict(resume.scopeKey, freshAttestation.scopeKey)) {
         clearVibeModelsCache();
         this.clearPersisted();
         throw new VibeAttestationError(
-          `Mistral Vibe account changed since this session was saved (now ${describeScope(attestation.scope)}). Retry to start a fresh session under the current account, or run /vibe status refresh.`,
+          `Mistral Vibe account changed since this session was saved (now ${describeScope(freshAttestation.scope)}). Retry to start a fresh session under the current account, or run /vibe status refresh.`,
         );
       }
+      // A persisted record has no display scope, so retain its key when the fresh read is fallback-only.
+      const attestation = retainKnownScope(
+        resume?.scopeKey
+          ? {
+              supported: true,
+              scopeKey: resume.scopeKey,
+              checkedAt: freshAttestation.checkedAt,
+            }
+          : undefined,
+        freshAttestation,
+      );
       sessionRef = {
         client,
         stagedHome,

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import extension from "../extensions/index.js";
@@ -7,9 +9,13 @@ import {
   formatTokens,
   formatUsage,
   previewText,
+  retryCategory,
+  retryStatus,
+  retryText,
   statusSummary,
   type VibeToolDetails,
 } from "../extensions/lib/render.js";
+import { VibeAcpError } from "../extensions/lib/vibe.js";
 
 test("renders the Pi error flag and diagnostic when tool details are missing", () => {
   type Renderer = NonNullable<Parameters<ExtensionAPI["registerTool"]>[0]["renderResult"]>;
@@ -80,6 +86,48 @@ test("previewText flattens whitespace and truncates with an ellipsis", () => {
   const preview = previewText(long, 20);
   assert.equal(preview.length, 20);
   assert.ok(preview.endsWith("…"));
+});
+
+test("retry text is single-line, bounded, and keeps unknown categories readable", () => {
+  assert.equal(retryText("  Rate\u0007 limit\nnow  ", 80), "Rate limit now");
+  assert.equal(retryText("x".repeat(100), 10).length, 10);
+  assert.equal(retryCategory("rate_limited"), "rate limited");
+  assert.equal(retryCategory("future_category"), "future category");
+  assert.equal(retryCategory("\u0007"), "unknown");
+  assert.equal(
+    retryStatus("server_error", "Upstream unavailable", 2),
+    "vibe · retry 2 · server error · Upstream unavailable",
+  );
+});
+
+test("the tool reports a Vibe failure and keeps the original error as its cause", async () => {
+  type Definition = Parameters<ExtensionAPI["registerTool"]>[0];
+  let tool: Definition | undefined;
+  const host: Pick<ExtensionAPI, "on" | "registerProvider" | "registerTool" | "registerCommand"> = {
+    on: (() => () => undefined) as ExtensionAPI["on"],
+    registerProvider: (() => undefined) as ExtensionAPI["registerProvider"],
+    registerTool: (definition) => { tool = definition as unknown as Definition; },
+    registerCommand: () => undefined,
+  };
+  extension(host as ExtensionAPI);
+  assert.ok(tool);
+  const missing = join(tmpdir(), `pi-vibe-missing-${process.pid}-${Date.now()}`);
+  const ctx = { cwd: tmpdir(), hasUI: false };
+  await assert.rejects(
+    tool!.execute(
+      "call-1",
+      { prompt: "hello", cwd: missing },
+      undefined,
+      undefined,
+      ctx as Parameters<Definition["execute"]>[4],
+    ),
+    (error: Error) => {
+      assert.match(error.message, /does not exist/);
+      assert.ok(error.cause instanceof VibeAcpError);
+      assert.equal((error.cause as Error).message, error.message);
+      return true;
+    },
+  );
 });
 
 test("statusSummary reports model, tools, tokens, and the stop reason", () => {

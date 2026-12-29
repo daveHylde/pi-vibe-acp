@@ -30,7 +30,7 @@ import {
 import { VibeSessionPool, type VibeProviderTurnResult } from "./provider-session.js";
 import { debugLog } from "./debug.js";
 import { readEnvVar } from "./env.js";
-import { formatDuration, previewText } from "./render.js";
+import { formatDuration, previewText, retryStatus } from "./render.js";
 import { buildVibeSystemPrompt, strippedPromptSections } from "./system-prompt.js";
 import {
   DisclosureLedger,
@@ -499,6 +499,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         : dialogLifetime.signal;
 
       let lastStatus: string | undefined;
+      let retryAttempt = 0;
       const setStatus = (label: string | undefined) => {
         // Tool updates arrive repeatedly with the same title; every setStatus
         // triggers a Pi UI render, so only send real transitions.
@@ -701,6 +702,10 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
           },
           onToolActivity: (title) => {
             setStatus(`vibe · ${previewText(title, 48)}`);
+          },
+          onRetry: (retry) => {
+            retryAttempt += 1;
+            setStatus(retryStatus(retry.category, retry.detail, retryAttempt));
           },
           onIdle: (silentMs) => {
             const quiet = formatDuration(silentMs);

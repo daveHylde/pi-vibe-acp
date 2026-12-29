@@ -602,6 +602,44 @@ function handlePrompt(message) {
     return;
   }
 
+  if (behavior === "provider-retry") {
+    // Malformed extension notifications are ignored; repeated valid ones each
+    // reach the host and keep their own attempt number.
+    const retryCategory = flag("--retry-category") ?? "rate_limited";
+    const retryDetail = flag("--retry-detail") ?? "Rate limit reached";
+    send({
+      jsonrpc: "2.0",
+      method: "_session/retrying",
+      params: { sessionId, category: "", detail: "invalid" },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "_session/retrying",
+      params: { sessionId, category: retryCategory, detail: 42 },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "_session/retrying",
+      params: { sessionId: "another-session", category: retryCategory, detail: retryDetail },
+    });
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      send({
+        jsonrpc: "2.0",
+        method: "_session/retrying",
+        params: { sessionId, category: retryCategory, detail: retryDetail },
+      });
+    }
+    update(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `reply ${turnCount} after retry` },
+    });
+    respond(message.id, {
+      stopReason: "end_turn",
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+    });
+    return;
+  }
+
   if (behavior === "provider-burst") {
     for (let i = 0; i < 8; i++) {
       update(sessionId, {
