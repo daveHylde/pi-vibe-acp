@@ -26,6 +26,7 @@ import {
   VibeSessionPool,
   type PersistedVibeSessionRecord,
 } from "./lib/provider-session.js";
+import { routeProviderBySession } from "./lib/session-router.js";
 import {
   formatDuration,
   formatUsage,
@@ -162,6 +163,7 @@ export default function (pi: ExtensionAPI) {
    * is an optimization.
    */
   const { provider, prewarm: prewarmModel } = createVibeRuntime(providerDeps);
+  const route = routeProviderBySession(provider);
   const prewarm = (model: Parameters<typeof prewarmModel>[0] | undefined): void => {
     if (!model) return;
     // Escape hatch for measuring and for agents that dislike a warm process.
@@ -225,6 +227,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (event, ctx) => {
     activeCwd = ctx.cwd;
     activeSessionId = ctx.sessionManager?.getSessionId?.();
+    route.claim(activeSessionId);
     activeUi = ctx.ui;
     activeHasUI = ctx.hasUI;
     // Only this session's warm worker: the previous session's is closed by its
@@ -251,6 +254,7 @@ export default function (pi: ExtensionAPI) {
       ctx.cwd !== activeCwd || ctx.sessionManager?.getSessionId?.() !== activeSessionId;
     activeCwd = ctx.cwd;
     activeSessionId = ctx.sessionManager?.getSessionId?.();
+    route.claim(activeSessionId);
     activeUi = ctx.ui;
     activeHasUI = ctx.hasUI;
     // Moving between branches of the same Pi session keeps the warm worker: the
@@ -278,6 +282,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("model_select", async (event, ctx) => {
     activeCwd = ctx.cwd;
     activeSessionId = ctx.sessionManager?.getSessionId?.();
+    route.claim(activeSessionId);
     if (event.model?.provider !== VIBE_PROVIDER_ID) {
       // Switched away from Vibe: an idle worker stays until the ordinary idle
       // reap so a quick switch back keeps its conversation and prompt cache
@@ -295,6 +300,7 @@ export default function (pi: ExtensionAPI) {
     // The session ending, by its own id: `/new` and `/resume` shut one session
     // down and start another, so closing every worker would evict a session a
     // shared host still has open.
+    route.release(ctx.sessionManager?.getSessionId?.());
     await pool.reset(ctx.cwd, ctx.sessionManager?.getSessionId?.());
     // A finished `vibe` tool call returns before its agent has exited; wait for
     // those rather than leaving processes behind on the way out.
@@ -477,6 +483,7 @@ export default function (pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       activeCwd = ctx.cwd;
       activeSessionId = ctx.sessionManager?.getSessionId?.();
+      route.claim(activeSessionId);
       activeUi = ctx.ui;
       activeHasUI = ctx.hasUI;
 

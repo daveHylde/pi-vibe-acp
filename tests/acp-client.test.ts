@@ -53,6 +53,27 @@ test("parseAgentVersion and detectAgentVersion read vibe-acp's --version output"
   }
 });
 
+test("an aborted version wait ends at once while the shared probe stays cached", async () => {
+  const agent = fakeAgent();
+  const options = {
+    command: agent.command,
+    args: [...agent.args, "--version-delay", "1000"],
+    cwd: agent.dir,
+  };
+  try {
+    const controller = new AbortController();
+    const started = Date.now();
+    const waiting = detectAgentVersion(options, controller.signal);
+    setTimeout(() => controller.abort(), 50);
+    await assert.rejects(waiting, AcpAbortError);
+    assert.ok(Date.now() - started < 500, "the aborted wait kept waiting for the probe");
+    // Another caller still gets the version from the probe that kept running.
+    assert.equal(await detectAgentVersion(options), "3.1.4-fake");
+  } finally {
+    agent.cleanup();
+  }
+});
+
 test("session/prompt sends inline image data and MIME types when advertised", async (t) => {
   const agent = fakeAgent("normal");
   agent.args.push("--image-capability", "true");

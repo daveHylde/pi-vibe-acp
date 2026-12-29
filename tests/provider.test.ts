@@ -391,6 +391,18 @@ test("refreshVibeModelsInRegistry forces a fresh Vibe-only refresh and reports i
   );
 });
 
+test("the provider declares its chat API before any model is discovered", () => {
+  // Pi 1.12 routes a turn only to an API the provider declares or lists a model
+  // for, and the catalogue is empty until discovery has run.
+  const { provider } = createVibeRuntime({
+    pool: new VibeSessionPool(),
+    getCwd: () => process.cwd(),
+    getSettings: () => ({ permission: "deny" }),
+  });
+  assert.deepEqual(provider.getModels(), []);
+  assert.deepEqual((provider as { chatApis?: readonly string[] }).chatApis, [VIBE_API_ID]);
+});
+
 test("explicit empty model refresh prunes previously discovered models", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
   const freshModel = modelFromDiscovery({
@@ -1330,6 +1342,30 @@ test("provider aborts cleanly and drops the warm session", withTempDir(async (di
   const end = events.at(-1);
   assert.equal(end?.type, "error");
   assert.equal((end as { reason: string }).reason, "aborted");
+  assert.equal(pool.getStatus(dir), undefined);
+}));
+
+test("provider cancels at once while Vibe's version is probed", withTempDir(async (dir) => {
+  const pool = new VibeSessionPool();
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => dir,
+    getSettings: () => ({ permission: "deny" }),
+    args: [FAKE_AGENT, "--version-delay", "1500"],
+  });
+  provider.setEnv({ VIBE_ACP_BIN: process.execPath });
+  const controller = new AbortController();
+  const started = Date.now();
+  setTimeout(() => controller.abort(), 100);
+  const events = await collectEvents(
+    provider.streamSimple!(fakeModel(), transcript([userMessage("Hello")]), {
+      signal: controller.signal,
+    }),
+  );
+  const end = events.at(-1);
+  assert.equal(end?.type, "error");
+  assert.equal((end as { reason: string }).reason, "aborted");
+  assert.ok(Date.now() - started < 1_000, "the provider turn waited for the version probe");
   assert.equal(pool.getStatus(dir), undefined);
 }));
 

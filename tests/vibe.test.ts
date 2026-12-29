@@ -346,6 +346,27 @@ test("cancelling during startup reports a cancelled run, not a timeout", async (
   await cleanupAgent(agent);
 });
 
+test("cancelling while the agent version is probed reports a cancelled run at once", async () => {
+  const agent = fakeAgent("hang-init");
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const run = runVibeTask({
+    cwd: agent.dir,
+    prompt: "anything",
+    command: agent.command,
+    args: [...agent.args, "--version-delay", "2500"],
+    signal: controller.signal,
+  });
+
+  setTimeout(() => controller.abort(), 100);
+  const result = await run;
+
+  assert.equal(result.cancelled, true);
+  assert.equal(result.stopReason, "cancelled");
+  assert.ok(Date.now() - startedAt < 1_000, "startup abort waited for the version probe");
+  await cleanupAgent(agent);
+});
+
 test("an already-aborted signal reports a cancelled run without starting Vibe", async () => {
   const controller = new AbortController();
   controller.abort();

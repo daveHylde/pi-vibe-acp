@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-29
+
+- Keep a turn in the Pi session that owns it when an in-process subagent loads
+  its own copy of the extension. The subagent's provider used to receive the
+  parent's next turn, start a second worker, and request the finished tool call
+  again. Thanks to @daveHylde.
+- Run Vibe turns on Pi 1.12 before model discovery has finished. They failed
+  with `No API provider registered for api: vibe-acp`, mostly in subagents.
+  Thanks to @daveHylde.
+- Say when Mistral's request limit ended a turn, instead of only
+  `vibe-acp failed`. Such a turn is still never replayed automatically.
+- Stop waiting at once when a run is cancelled while Vibe's version is being
+  probed. Cancellation used to wait out the probe, up to three seconds.
+
 ## [0.11.3] - 2026-12-29
 
 - Keep Vibe's last context reading on turns that report none, adding an estimate

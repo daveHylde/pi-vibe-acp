@@ -464,7 +464,7 @@ function writeAgentShim(dir: string, ...extra: string[]): string {
 interface ExtensionHarness {
   /** Resolve provider auth against a binary, as the host does on selection. */
   useBinary: (bin: string, env?: Record<string, string>) => Promise<void>;
-  stream: (messages: Message[]) => Promise<AssistantMessageEvent>;
+  stream: (messages: Message[], turnSessionId?: string) => Promise<AssistantMessageEvent>;
   modelSelect: (provider: string) => Promise<void>;
   /** Fire Pi's `session_tree`, optionally under another Pi session id. */
   tree: (nextSessionId?: string) => Promise<void>;
@@ -542,8 +542,12 @@ async function startExtension(
     async useBinary(bin, env = {}) {
       provider!.setEnv({ ...env, VIBE_ACP_BIN: bin });
     },
-    async stream(messages) {
-      const stream = provider!.streamSimple!(model, { messages } as TranscriptContext);
+    async stream(messages, turnSessionId) {
+      const stream = provider!.streamSimple!(
+        model,
+        { messages } as TranscriptContext,
+        turnSessionId === undefined ? undefined : { sessionId: turnSessionId },
+      );
       let last: AssistantMessageEvent | undefined;
       for await (const event of stream) last = event;
       assert.ok(last, "the turn produced no events");
@@ -688,6 +692,65 @@ test(
         assert.equal(spawnCount(spawnLog), 2, "the compacted turn reused the stale Vibe session");
       } finally {
         await app.shutdown();
+      }
+    });
+  }),
+);
+
+test(
+  "a subagent's copy of the extension resumes the parent's parked turn in the parent's worker",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const spawnLog = join(dir, "spawns.log");
+    const shim = writeAgentShim(dir, "--behavior", "client-tools-once", "--spawn-log", spawnLog);
+    await withBin(shim, async () => {
+      const parent = await startExtension(dir, { sessionId: "parent" });
+      let child: ExtensionHarness | undefined;
+      try {
+        await parent.useBinary(shim, { PI_VIBE_ACP_CLIENT_TOOLS: "1" });
+        const opening = [
+          {
+            role: "system",
+            content: "Stay brief.",
+            timestamp: 1,
+            toolsAdded: ["write", "bash"].map((name) => ({
+              name, description: name, parameters: { type: "object", properties: {} },
+            })),
+          } as unknown as Message,
+          userMessage("do it"),
+        ];
+        const parked = await parent.stream(opening, "parent");
+        assert.ok(parked.type === "done" && parked.reason === "toolUse", JSON.stringify(parked));
+        const call = parked.message.content.find((block) => block.type === "toolCall");
+        assert.ok(call?.type === "toolCall");
+
+        // An in-process subagent shares the model registry, so the provider its
+        // copy registers is the one that now receives the parent's turns.
+        child = await startExtension(dir, { sessionId: "child" });
+        await child.useBinary(shim, { PI_VIBE_ACP_CLIENT_TOOLS: "1" });
+        const resumed = await child.stream([
+          ...opening,
+          parked.message,
+          {
+            role: "toolResult",
+            toolCallId: call.id,
+            toolName: call.name,
+            content: [{ type: "text", text: "Wrote note.txt" }],
+            isError: false,
+            timestamp: 3,
+          },
+        ], "parent");
+        assert.equal(spawnCount(spawnLog), 1, "the parent's turn started over in the subagent's pool");
+        assert.ok(resumed.type === "done" && resumed.reason === "toolUse", JSON.stringify(resumed));
+        const next = resumed.message.content.find((block) => block.type === "toolCall");
+        assert.equal(next?.type === "toolCall" && next.name, "bash", "the finished write was requested again");
+
+        // The subagent's own turns stay in its own worker.
+        await child.stream([userMessage("hello")], "child");
+        assert.equal(spawnCount(spawnLog), 2);
+      } finally {
+        await child?.shutdown();
+        await parent.shutdown();
       }
     });
   }),

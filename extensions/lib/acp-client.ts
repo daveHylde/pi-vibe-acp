@@ -136,12 +136,42 @@ export function parseAgentVersion(output: string | undefined): string | undefine
 /**
  * Ask the agent binary for its version (`--version`), cached per command,
  * arguments, and PATH. Never throws: an unknown or old agent reports
- * `undefined`, and callers fall back to the conservative staged home.
+ * `undefined`, and callers fall back to the conservative staged home. With a
+ * signal, the wait ends on abort while the shared probe keeps running for
+ * whoever asks next.
  *
  * The version decides whether ACP model/thinking changes are session-scoped
  * (Vibe 3.2.5+), so it must be known before choosing a VIBE_HOME.
  */
-export function detectAgentVersion(options: {
+export function detectAgentVersion(
+  options: {
+    command?: string;
+    args?: string[];
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+  },
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const probe = probeAgentVersion(options);
+  if (!signal) return probe;
+  if (signal.aborted) return Promise.reject(new AcpAbortError("initialize"));
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => reject(new AcpAbortError("initialize"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    probe.then(
+      (version) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(version);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function probeAgentVersion(options: {
   command?: string;
   args?: string[];
   cwd?: string;

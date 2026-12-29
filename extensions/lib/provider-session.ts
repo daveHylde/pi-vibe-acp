@@ -1966,12 +1966,15 @@ export class VibeSessionPool {
     const bridgeOnly = Boolean(
       options.env && readEnvVar(options.env, "VIBE_DEFAULT_AGENT") === "pi-bridge",
     );
-    const version = await detectAgentVersion({
-      command: options.command,
-      args: options.args,
-      cwd: options.cwd,
-      env: options.env,
-    });
+    const version = await detectAgentVersion(
+      {
+        command: options.command,
+        args: options.args,
+        cwd: options.cwd,
+        env: options.env,
+      },
+      options.signal,
+    );
     const autoCompactThreshold = maxVibeAutoCompactThreshold(options.contextWindow);
     const stagedHome = openVibeHome({
       env: options.env,
