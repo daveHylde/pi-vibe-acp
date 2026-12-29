@@ -17,6 +17,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { AcpClientCapabilities } from "./protocol.js";
 import {
@@ -90,7 +91,10 @@ export interface VibeProviderUiBridge {
 export interface CreateVibeProviderOptions {
   pool: VibeSessionPool;
   getCwd: () => string;
-  /** Pi session id fallback for callers that do not pass one in stream options. */
+  /**
+   * The live Pi session. Pi's own turns name it in the stream options; a request
+   * that names none is a side request and never runs in this session's worker.
+   */
   getSessionId?: () => string | undefined;
   /** Whether Pi recorded a message, as opposed to an extension adding it to one request. */
   isRecordedMessage?: (message: Message) => boolean;
@@ -616,13 +620,22 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
       };
 
       const turnStartedAt = Date.now();
+      const cwd = deps.getCwd();
+      const sessionId = options?.sessionId ?? deps.getSessionId?.();
+      // A request with no id of its own comes from an extension asking the model
+      // something on the side. In the Pi session's worker it would not continue
+      // the transcript, so it would replace that worker, and the next real turn
+      // would replay every tool result in full, which can overflow the model.
+      const sideRequestId =
+        options?.sessionId === undefined && sessionId !== undefined
+          ? `side-request:${randomUUID()}`
+          : undefined;
       try {
         stream.push({ type: "start", partial: output });
 
         const runtime = resolveRuntime(model, options);
         debugLog("turn.start", { model: model.id, thinking: runtime.thinking });
         const { env, hasUI, permission, mode, thinking, bridgeOnly } = runtime;
-        const sessionId = options?.sessionId ?? deps.getSessionId?.();
         for (const control of unsupportedControls(options)) {
           disclose(unsupportedControlDisclosure(control), env, sessionId);
         }
@@ -662,8 +675,8 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         setStatus("vibe · starting");
 
         const result = await deps.pool.runTurn({
-          cwd: deps.getCwd(),
-          sessionId,
+          cwd,
+          sessionId: sideRequestId ?? sessionId,
           messages: context.messages,
           isRecordedMessage: deps.isRecordedMessage,
           systemPrompt,
@@ -767,7 +780,8 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         }
 
         output.stopReason = result.stopReason === "max_tokens" ? "length" : "stop";
-        result.commitSync(output);
+        // Committing also records the resume point, which belongs to the Pi session.
+        if (sideRequestId === undefined) result.commitSync(output);
         stream.push({ type: "done", reason: output.stopReason, message: output });
         stream.end();
       } catch (error) {
@@ -783,6 +797,7 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         clearDeltaTimer();
         pendingDelta = undefined;
         dialogLifetime.abort();
+        if (sideRequestId !== undefined) void deps.pool.reset(cwd, sideRequestId);
       }
     })();
 

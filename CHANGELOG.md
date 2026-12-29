@@ -9,6 +9,11 @@
   overrides, and Vibe's own compaction interception. Lost images, dropped prompt
   sections, and truncated bridged tool results still notify once per session
   and cause.
+- Run a model request that carries no Pi session id, such as an extension naming
+  the task, in a Vibe session of its own that closes afterwards. It used to
+  replace the conversation's warm Vibe session, so the next prompt replayed every
+  tool result in full and could overflow the context window. Thanks to
+  @daveHylde.
 
 ## [0.12.0] - 2026-12-29
 

@@ -78,7 +78,9 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   Completed sync points are stored as custom entries in Pi's session (hashes
   only, no prompt text), so Pi restarts, session reloads, and idle-reaped workers
   resume the same Vibe session through `session/load`; `/vibe reset` records a
-  tombstone to start fresh. A forked Pi session starts a new Vibe session from
+  tombstone to start fresh. A model request without a Pi session id (an
+  extension asking something on the side) runs in a Vibe session of its own that
+  closes afterwards, so it never replaces the conversation's. A forked Pi session starts a new Vibe session from
   the branch it copied and records that, so a fork that exits before its first
   turn does not pick up its parent's session when the branch is opened again. A
   given Vibe session has one owner at a time — across Pi processes too: a

@@ -175,13 +175,13 @@ test("provider flags an unverified agent version once per session and stays sile
     const firstMessages: Message[] = [systemMessage("Stay brief."), userMessage("First question")];
     try {
       const firstEvents = await collectEvents(
-        provider.streamSimple!(model, transcript(firstMessages), {}),
+        provider.streamSimple!(model, transcript(firstMessages), { sessionId: "s1" }),
       );
       const done = firstEvents.at(-1);
       assert.equal(done?.type, "done");
       const first = (done as Extract<AssistantMessageEvent, { type: "done" }>).message;
       const secondMessages: Message[] = [...firstMessages, first, userMessage("Second question")];
-      await collectEvents(provider.streamSimple!(model, transcript(secondMessages), {}));
+      await collectEvents(provider.streamSimple!(model, transcript(secondMessages), { sessionId: "s1" }));
     } finally {
       await pool.reset();
     }
