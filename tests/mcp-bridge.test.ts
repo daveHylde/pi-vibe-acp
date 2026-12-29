@@ -240,6 +240,8 @@ test("loopback bridge authenticates, lists tools, parks calls, and settles them"
     const listed = await mcp.post({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
     const names = listed.body.result.tools.map((tool: { name: string }) => tool.name);
     assert.deepEqual(names.sort(), ["bridge_poll_result", "codemode"]);
+    const codemode = listed.body.result.tools.find((tool: { name: string }) => tool.name === "codemode");
+    assert.equal(codemode.description, "Run code", "tool descriptions should not repeat polling instructions");
 
     const parks: Array<{ callId: string; toolName: string; args: Record<string, unknown> }> = [];
     bridge.setParkHandler((park) => {
@@ -585,6 +587,7 @@ test("applyBridgeOnlyEnv selects the bundled agent and preserves existing agent 
   assert.doesNotMatch(profile, /\bdisabled_tools\s*=/);
   assert.match(profile, /"pi_\*"/);
   assert.match(profile, /"mcp_pi\.\*"/);
+  assert.match(profile, /^system_prompt_id = "minimal"$/m);
   // Applied twice, the path is not duplicated.
   const again = applyBridgeOnlyEnv({ ...env });
   assert.deepEqual(JSON.parse(again.VIBE_AGENT_PATHS!), paths);

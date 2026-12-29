@@ -344,9 +344,18 @@ test("buildStagedVibeEnv pins isolation flags per mode and preserves caller agen
   assert.equal(bridgeOnlyEnv.VIBE_DEFAULT_AGENT, "pi-bridge");
   assert.equal(bridgeOnlyEnv.VIBE_AGENT_PATHS, '["/agents"]');
   assert.equal(bridgeOnlyEnv.VIBE_INCLUDE_PROJECT_CONTEXT, "false");
+  assert.equal(bridgeOnlyEnv.VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT, "true");
   assert.equal(bridgeOnlyEnv.VIBE_ENABLE_SUBAGENTS, "false");
   assert.equal(bridgeOnlyEnv.VIBE_ENABLE_BACKGROUND_PROCESSES, "false");
   assert.equal(bridgeOnlyEnv.VIBE_ENABLE_CONNECTORS, "false");
+
+  const providerNoBridge = buildStagedVibeEnv({
+    stagedHome: "/tmp/staged-provider",
+    mode: "provider",
+    bridge: false,
+  });
+  assert.equal(providerNoBridge.VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT, "true");
+  assert.equal(probeEnv.VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT, undefined);
 });
 
 async function untilEqual(file: string, expected: string): Promise<void> {

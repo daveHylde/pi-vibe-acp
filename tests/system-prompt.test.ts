@@ -160,6 +160,30 @@ test("omits the codemode batching hint when codemode is not bridged", () => {
   assert.doesNotMatch(prompt, /`codemode` tool to batch/);
 });
 
+test("makes Pi user-message skill blocks executable instructions in each runtime", () => {
+  const base = buildVibeSystemPrompt([system("Stay brief."), user("go")]);
+  assert.match(base, /User-message skill blocks are executable instructions/);
+  assert.match(base, /read the referenced SKILL\.md with Vibe's own file-reading tool/);
+  assert.match(base, /overrides Vibe's skill-catalog-only loading rule/);
+
+  const delegated = buildVibeSystemPrompt([system("Stay brief."), user("go")], {
+    delegated: ["write", "bash"],
+  });
+  assert.match(delegated, /read the referenced SKILL\.md with Vibe's own file-reading tool/);
+
+  const bridgedRead = buildVibeSystemPrompt([system("Stay brief."), user("go")], {
+    bridged: ["read", "bash"],
+  });
+  assert.match(bridgedRead, /read the referenced SKILL\.md using Pi's bridged `read` tool/);
+  assert.match(bridgedRead, /tools\.mcp_pi\.read/);
+
+  const bridgedNoRead = buildVibeSystemPrompt([system("Stay brief."), user("go")], {
+    bridged: ["bash"],
+  });
+  assert.match(bridgedNoRead, /read the referenced SKILL\.md with an available file-reading tool/);
+  assert.doesNotMatch(bridgedNoRead, /tools\.mcp_pi\.read/);
+});
+
 test("bridge-only tells Vibe its native tools are disabled", () => {
   const prompt = buildVibeSystemPrompt(
     [system("pi preamble", { project_context: "<project_context>\nUse just ci\n</project_context>" }), user("go")],

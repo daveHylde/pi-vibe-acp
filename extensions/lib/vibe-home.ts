@@ -536,6 +536,8 @@ export function buildStagedVibeEnv(options: BuildStagedVibeEnvOptions): NodeJS.P
     merged.VIBE_ENABLE_MCP = "false";
     merged.VIBE_ENABLE_CONNECTORS = "false";
   } else if (options.mode === "provider") {
+    // Pi supplies provider instructions; omit Vibe's conflicting stock harness guidance.
+    merged.VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT = "true";
     if (options.bridge !== false) {
       // Pi already supplies project instructions (AGENTS.md, skills, cwd) in the system prompt.
       merged.VIBE_INCLUDE_PROJECT_CONTEXT = "false";

@@ -144,9 +144,15 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   tools (including any added in future Vibe releases) so every action must go
   through Pi's bridged tools (and Pi's approvals and rendering). The profile is
   passed through Vibe's `VIBE_AGENT_PATHS` / `VIBE_DEFAULT_AGENT` environment
-  settings, so nothing is written to your `~/.vibe` config. Disable with
+  settings, so nothing is written to your `~/.vibe` config. The profile also
+  selects Vibe's short built-in `minimal` system prompt. Disable with
   `/vibe bridge-only off` or `PI_VIBE_ACP_BRIDGE_ONLY=0`. Requires the bridge
   on.
+- **Pi prompt precedence**: provider workers set
+  `VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT=true`, omitting Vibe's neutral
+  client surface wrapper and packaged self-help plugins. Pi user-message skill
+  blocks are described as executable instructions ahead of Vibe's
+  skill-catalog rule.
 - **Vibe's own tool loop (bridge off or bridge-only off)**: without the bridge,
   Vibe decides and executes tool work with its own tools, so Pi's tool
   inventory is not forwarded. Pi sends the project instructions (AGENTS.md,

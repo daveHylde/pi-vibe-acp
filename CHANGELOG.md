@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- Bridge-only mode selects Vibe's short built-in `minimal` system prompt, and
+  provider workers set `VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT=true` to omit
+  Vibe's stock harness guidance and self-help plugins.
+- Pi user-message skill blocks are treated as executable instructions ahead of
+  Vibe's skill-catalog rule.
+- Bridged tool descriptions no longer repeat polling instructions; a call that
+  outlasts the wait still returns them with the result.
+
 ## [0.13.0] - 2026-12-29
 
 - Record routine adjustments in the Pi session log without an on-screen
