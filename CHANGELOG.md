@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-29
+
 - Keep Vibe's last context reading on turns that report none, adding an estimate
   of the visible messages and any re-stated system instructions sent since, so
   Pi's context meter no longer stalls, drops progress, or counts thinking blocks
