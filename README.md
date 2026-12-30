@@ -144,9 +144,15 @@ without setting `VIBE_ACP_BIN`. ACP launches directly, not through a shell, so
   tools (including any added in future Vibe releases) so every action must go
   through Pi's bridged tools (and Pi's approvals and rendering). The profile is
   passed through Vibe's `VIBE_AGENT_PATHS` / `VIBE_DEFAULT_AGENT` environment
-  settings, so nothing is written to your `~/.vibe` config. Disable with
+  settings, so nothing is written to your `~/.vibe` config. The profile also
+  selects Vibe's short built-in `minimal` system prompt. Disable with
   `/vibe bridge-only off` or `PI_VIBE_ACP_BRIDGE_ONLY=0`. Requires the bridge
   on.
+- **Pi prompt precedence**: provider workers set
+  `VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT=true`, omitting Vibe's neutral
+  client surface wrapper and packaged self-help plugins. Pi user-message skill
+  blocks are described as executable instructions ahead of Vibe's
+  skill-catalog rule.
 - **Vibe's own tool loop (bridge off or bridge-only off)**: without the bridge,
   Vibe decides and executes tool work with its own tools, so Pi's tool
   inventory is not forwarded. Pi sends the project instructions (AGENTS.md,
@@ -402,29 +408,31 @@ Vibe kept a different model or mode, the tool result says so.
 
 Everything the ACP transport cannot carry verbatim is disclosed instead of
 happening silently. Each occurrence is recorded as a custom Pi session entry
-(`vibe-acp-disclosure`, outside the model's context) so it survives restarts,
-and a notice is shown once per Pi session and cause:
+(`vibe-acp-disclosure`, outside the model's context) so it survives restarts.
+Only losses that change what the model sees show a notice, once per Pi session
+and cause:
 
 - Images Vibe cannot take reach it only as text placeholders (`[image attached]`
   / `[image output]`): the model does not accept images, the format or size is
   unsupported, or the prompt holds more than eight, where the newest are sent.
-- Prior assistant thinking blocks are omitted when Pi replays the conversation.
 - With the MCP bridge off, Pi's `tools`, `mcp_servers`, `rules`, and `docs`
   prompt sections are dropped because Vibe cannot act on them.
+- A bridged Pi tool result over 64,000 characters is truncated (head and tail
+  kept) before Vibe sees it; Pi keeps the full result.
+
+Routine adjustments are recorded in the ledger without a notice:
+
+- Prior assistant thinking blocks are omitted when Pi replays the conversation.
 - Pi overrides Vibe cannot honor (`temperature`, `maxTokens`,
   `samplingParams`, `toolChoice`, `deferred`, `thinkingBudgets`) are ignored.
 - A thinking level the model does not offer is snapped to the nearest one it
-  does, and the snap is disclosed.
-- A bridged Pi tool result over 64,000 characters is truncated (head and tail
-  kept) before Vibe sees it; Pi keeps the full result.
-- An agent version outside the verified usage-format set is recorded as a
-  log-only ledger entry once per session (no on-screen notice) and flagged in
-  `/vibe` and `vibe` tool results.
-- Prompt tokens wrapped in backticks so Vibe does not act on them as commands or
-  skill mentions are counted in a log-only ledger entry per prompt.
+  does.
 - Vibe's own internal compaction is cancelled and reported as a context
-  overflow so Pi compacts its own transcript and retries; the interception is
-  disclosed.
+  overflow so Pi compacts its own transcript and retries.
+- An agent version outside the verified usage-format set is recorded once per
+  session and flagged in `/vibe` and `vibe` tool results.
+- Prompt tokens wrapped in backticks so Vibe does not act on them as commands or
+  skill mentions are counted per prompt.
 
 Set `PI_VIBE_ACP_STRICT=1` to refuse instead: any disclosure becomes an error
 (before the prompt is sent where detectable, or when it occurs mid-turn, or an

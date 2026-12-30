@@ -2,10 +2,25 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
+- Record routine adjustments in the Pi session log without an on-screen
+  warning: a snapped thinking level, omitted prior thinking blocks, ignored Pi
+  overrides, and Vibe's own compaction interception. Lost images, dropped prompt
+  sections, and truncated bridged tool results still notify once per session
+  and cause.
 - Run a model request that carries no Pi session id, such as an extension naming
   the task, in a Vibe session of its own that closes afterwards. It used to
   replace the conversation's warm Vibe session, so the next prompt replayed every
-  tool result in full and could overflow the context window.
+  tool result in full and could overflow the context window. Thanks to
+  @daveHylde.
+- Bridge-only mode selects Vibe's short built-in `minimal` system prompt, and
+  provider workers set `VIBE_EXPERIMENTAL_MINIMAL_HARNESS_PROMPT=true` to omit
+  Vibe's stock harness guidance and self-help plugins.
+- Pi user-message skill blocks are treated as executable instructions ahead of
+  Vibe's skill-catalog rule.
+- Bridged tool descriptions no longer repeat polling instructions; a call that
+  outlasts the wait still returns them with the result.
 
 ## [0.12.0] - 2026-12-29
 

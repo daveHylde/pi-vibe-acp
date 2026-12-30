@@ -259,8 +259,8 @@ test("provider cancels Vibe compaction, drops the session, and emits a Pi-recogn
       "intercepting Vibe compaction did not record a disclosure",
     );
     assert.ok(
-      notified.some((message) => /started its own internal compaction/.test(message)),
-      "intercepting Vibe compaction did not notify the user",
+      !notified.some((message) => /started its own internal compaction/.test(message)),
+      "an intercepted Vibe compaction recovers by itself and shows no warning",
     );
   } finally {
     await pool.reset();

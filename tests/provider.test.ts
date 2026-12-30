@@ -1044,6 +1044,30 @@ test("provider shows each Vibe retry in the status line", withTempDir(async (dir
   }
 }));
 
+test("a failing cwd lookup becomes a stream error instead of hanging", async () => {
+  const pool = new VibeSessionPool();
+  const provider = createVibeProvider({
+    pool,
+    getCwd: () => {
+      throw new Error("cwd unavailable");
+    },
+    getSettings: () => ({ permission: "deny" }),
+  });
+  try {
+    const events = await Promise.race([
+      collectEvents(provider.streamSimple!(fakeModel(), transcript([userMessage("Hi")]))),
+      delay(1_000).then(() => {
+        throw new Error("stream did not settle after the cwd lookup failed");
+      }),
+    ]);
+    const end = events.at(-1);
+    assert.equal(end?.type, "error");
+    assert.match((end as { error: AssistantMessage }).error.errorMessage ?? "", /cwd unavailable/);
+  } finally {
+    await pool.reset();
+  }
+});
+
 test("provider coalesces a burst of small deltas without losing text", withTempDir(async (dir) => {
   const pool = new VibeSessionPool();
   const statuses: Array<string | undefined> = [];

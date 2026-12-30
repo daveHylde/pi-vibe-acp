@@ -208,14 +208,22 @@ function makeProxy(dir: string, tag: string): AgentProxy {
       .filter((line) => line.trim() !== "")
       .map((line) => JSON.parse(line) as ProxyRecord);
   };
+  // The extension runs `--version` through VIBE_ACP_BIN before spawning the
+  // session, so the log holds records for both proxy instances. Follow the
+  // latest spawn so pid, prompt and exit checks refer to the live worker.
+  const current = (): ProxyRecord[] => {
+    const all = records();
+    const pid = all.filter((entry) => entry.kind === "spawn").at(-1)?.pid;
+    return pid === undefined ? [] : all.filter((entry) => entry.pid === pid);
+  };
   return {
     tag,
     bin,
-    prompts: () => records().filter((entry) => entry.kind === "prompt").at(-1)?.prompts ?? 0,
-    loads: () => records().filter((entry) => entry.kind === "load").at(-1)?.loads ?? 0,
+    prompts: () => current().filter((entry) => entry.kind === "prompt").at(-1)?.prompts ?? 0,
+    loads: () => current().filter((entry) => entry.kind === "load").at(-1)?.loads ?? 0,
     spawns: () => records().filter((entry) => entry.kind === "spawn").length,
-    agentPid: () => records().find((entry) => entry.kind === "child")?.childPid,
-    exit: () => records().find((entry) => entry.kind === "exit"),
+    agentPid: () => current().find((entry) => entry.kind === "child")?.childPid,
+    exit: () => current().find((entry) => entry.kind === "exit"),
   };
 }
 
@@ -570,8 +578,11 @@ try {
   await checkStagedHomeLeavesConfigUntouched(altModel);
   // A third model, so returning is not a no-op the agent could satisfy without
   // writing the config file back.
-  const returnModel =
-    models.find((candidate) => candidate.id !== baseModel.id && candidate.id !== altModel.id) ?? baseModel;
+  const returnModel = pickModel(
+    models,
+    process.env.PI_VIBE_LIVE_RETURN_MODEL?.trim(),
+    models.find((candidate) => candidate.id !== baseModel.id && candidate.id !== altModel.id) ?? baseModel,
+  );
   await checkSessionLoadRestore(altModel, returnModel);
 } finally {
   for (const dir of scratchDirs) await rm(dir, { recursive: true, force: true });
