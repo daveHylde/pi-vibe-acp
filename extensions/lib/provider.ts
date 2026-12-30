@@ -631,10 +631,8 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         // something on the side. In the Pi session's worker it would not continue
         // the transcript, so it would replace that worker, and the next real turn
         // would replay every tool result in full, which can overflow the model.
-        sideRequestId =
-          options?.sessionId === undefined && sessionId !== undefined
-            ? `side-request:${randomUUID()}`
-            : undefined;
+        const sideRequest = options?.sessionId === undefined && sessionId !== undefined;
+        sideRequestId = sideRequest ? `side-request:${randomUUID()}` : undefined;
         const runtime = resolveRuntime(model, options);
         debugLog("turn.start", { model: model.id, thinking: runtime.thinking });
         const { env, hasUI, permission, mode, thinking, bridgeOnly } = runtime;
@@ -655,15 +653,17 @@ export function createVibeRuntime(deps: CreateVibeProviderOptions): {
         // Off by default: advertising a capability changes what the agent is
         // allowed to hand us, and vibe-acp 3.1.5-3.2.1 never delegates (see README).
         // Opting in is how a future agent, or a different one, gets Pi's tools.
+        // A side request ends with this stream and its worker is closed, so it
+        // must not advertise tools that would park a turn Pi cannot resume.
         const capabilities =
-          readEnvVar(env, "PI_VIBE_ACP_CLIENT_TOOLS")?.trim() === "1"
+          !sideRequest && readEnvVar(env, "PI_VIBE_ACP_CLIENT_TOOLS")?.trim() === "1"
             ? deriveCapabilities(context.messages)
             : undefined;
         const delegated = [
           ...(capabilities?.fs?.writeTextFile ? ["write"] : []),
           ...(capabilities?.terminal ? ["bash"] : []),
         ];
-        const bridgeTools = runtime.bridge ? bridgeToolsForMessages(context.messages) : [];
+        const bridgeTools = !sideRequest && runtime.bridge ? bridgeToolsForMessages(context.messages) : [];
         const bridged = bridgeTools.map((tool) => tool.name);
         const strippedSections = strippedPromptSections(context.messages, { bridged });
         if (strippedSections.length > 0) {

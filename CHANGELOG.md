@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Keep a side request (a model request without a Pi session id) from exposing
+  Pi's bridged or client tools, so it cannot park a Vibe turn that is closed
+  when the request ends.
+
 ## [0.13.0] - 2026-12-29
 
 - Record routine adjustments in the Pi session log without an on-screen

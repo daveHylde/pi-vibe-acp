@@ -682,6 +682,44 @@ test(
 );
 
 test(
+  "a request without a session id cannot park Pi tools",
+  { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
+  withTempDir(async (dir) => {
+    const reportPath = join(dir, REPORT);
+    const shim = writeAgentShim(dir, "--behavior", "mcp-tool");
+    await withBin(shim, async () => {
+      const app = await startExtension(dir);
+      await app.useBinary(shim, { PI_VIBE_ACP_CLIENT_TOOLS: "1" });
+      try {
+        const system = {
+          role: "system",
+          content: "Use the tools.",
+          timestamp: 1,
+          toolsAdded: [
+            { name: "write", description: "Write", parameters: { type: "object", properties: {} } },
+            { name: "bash", description: "Bash", parameters: { type: "object", properties: {} } },
+            { name: "codemode", description: "Run code", parameters: { type: "object", properties: {} } },
+          ],
+        } as unknown as Message;
+        const side = await app.stream([system, userMessage("Name this task")], null);
+        assert.ok(side.type === "done", JSON.stringify(side));
+        assert.equal(side.message.stopReason, "stop", "the side request exposed tools and parked");
+        assert.match(JSON.stringify(side.message.content), /mcp-error:no MCP server passed/);
+      } finally {
+        await app.shutdown();
+      }
+    });
+    const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+      newSession?: { mcpServers?: unknown[] };
+      initialize?: { clientCapabilities?: Record<string, unknown> };
+    };
+    assert.equal(report.newSession?.mcpServers?.length ?? 0, 0, "the side request exposed the MCP bridge");
+    assert.equal(report.initialize?.clientCapabilities?.fs, undefined);
+    assert.equal(report.initialize?.clientCapabilities?.terminal, undefined);
+  }),
+);
+
+test(
   "compaction drops a parked Vibe turn instead of resuming its stale history",
   { skip: process.platform === "win32" ? WINDOWS_SHIM_REASON : false },
   withTempDir(async (dir) => {
