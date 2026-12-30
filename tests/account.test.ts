@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import {
   buildAccountScope,
@@ -25,6 +25,11 @@ import {
 import { readVibeDoctor } from "../extensions/lib/vibe.js";
 import { FAKE_AGENT } from "./helpers.js";
 import "./vibe-home.js";
+
+// Reading an account writes vibe-budget.json; keep it out of the real agent directory.
+const agentDir = mkdtempSync(join(tmpdir(), "pi-vibe-acp-agent-"));
+process.env.PI_CODING_AGENT_DIR = agentDir;
+after(() => rmSync(agentDir, { recursive: true, force: true }));
 
 function withTempDir(fn: (dir: string) => Promise<void> | void) {
   return async () => {
@@ -259,6 +264,13 @@ test("readVibeDoctor reads live identity, account, and budget over ACP ext metho
     { name: "week", usagePercentage: 12.5, resetsAt: "2026-12-31T09:00:00Z" },
   ]);
   assert.ok(doctor.attestation?.scopeKey);
+  assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "tmp", "vibe-budget.json"), "utf8")), {
+    usagePercentage: 27.4,
+    resetAt: "2027-01-01T00:00:00Z",
+    fetchedAt: doctor.attestation.checkedAt,
+    scopeKey: doctor.attestation.scopeKey,
+    windows: [{ name: "week", usagePercentage: 12.5, resetsAt: "2026-12-31T09:00:00Z" }],
+  });
 }));
 
 test("VibeSessionPool refuses signed-out turns and mid-session account/workspace changes", withTempDir(async (dir) => {

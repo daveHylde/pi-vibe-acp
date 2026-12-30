@@ -5,6 +5,8 @@
 - Keep a side request (a model request without a Pi session id) from exposing
   Pi's bridged or client tools, so it cannot park a Vibe turn that is closed
   when the request ends.
+- Write the latest Vibe budget to `tmp/vibe-budget.json` in Pi's agent directory,
+  so a quota extension can show it.
 
 ## [0.13.0] - 2026-12-29
 

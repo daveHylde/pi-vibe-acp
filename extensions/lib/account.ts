@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { AcpAbortError, AcpClient } from "./acp-client.js";
 import {
   supportsSessionClose,
@@ -187,6 +190,29 @@ export function signedOutMessage(attestation: VibeAttestation | undefined): stri
 }
 
 /**
+ * Share the latest budget in `<agent dir>/tmp/vibe-budget.json`, so a quota
+ * extension can draw usage bars. Best effort: it must never break a turn.
+ */
+function writeQuotaBudget({ account, checkedAt, scopeKey }: VibeAttestation): void {
+  const budget = account?.budget;
+  if (!budget) return;
+  try {
+    const dir = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "tmp");
+    const file = join(dir, "vibe-budget.json");
+    const temp = `${file}.${process.pid}.tmp`;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(temp, JSON.stringify({
+      usagePercentage: budget.usagePercentage,
+      resetAt: budget.resetAt ?? null,
+      fetchedAt: checkedAt,
+      scopeKey,
+      windows: budget.windows,
+    }));
+    renameSync(temp, file);
+  } catch {}
+}
+
+/**
  * Query `_auth/status`, `_identity/read`, and `_account/read` on an open ACP
  * connection. Individual unsupported or transient failures degrade to
  * `undefined` rather than failing a turn; aborts propagate.
@@ -217,7 +243,7 @@ export async function readSessionAttestation(
   const supported = Boolean(authStatus || identity || account);
   const scope = buildAccountScope(authStatus, identity, account);
   const scopeKey = scopeFingerprint(scope);
-  return {
+  const attestation: VibeAttestation = {
     supported,
     authStatus,
     identity,
@@ -226,6 +252,8 @@ export async function readSessionAttestation(
     scopeKey,
     checkedAt: Date.now(),
   };
+  writeQuotaBudget(attestation);
+  return attestation;
 }
 
 function formatResetDate(resetAt: string | null | undefined): string | undefined {
